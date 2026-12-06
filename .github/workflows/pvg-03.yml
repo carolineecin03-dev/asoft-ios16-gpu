@@ -43,134 +43,87 @@ jobs:
             test "$(git -C "$1" rev-parse HEAD)" = "$3"
           }
           fetch_exact qemu https://github.com/alpersamur3/qemu-sptm.git 4f2230d2b992fe15225a2c5b4c8d8c8f6f67090c
-          cat > pvg.patch <<'PVG_PATCH'
-          --- a/include/hw/arm/virt.h
-          +++ b/include/hw/arm/virt.h
-          @@ -177,6 +177,7 @@
-               bool ras;
-               bool mte;
-               bool dtb_randomness;
-          +    unsigned asoft_pvg_probe; /* 0=off, 1=stub, 2=reims */
-               bool second_ns_uart_present;
-               OnOffAuto acpi;
-               VirtGICType gic_version;
-          --- a/hw/arm/virt.c
-          +++ b/hw/arm/virt.c
-          @@ -96,6 +96,7 @@
-           #include "hw/cxl/cxl_host.h"
-           #include "qemu/guest-random.h"
-           #include "hw/watchdog/sbsa_gwdt.h"
-          +#include "hw/arm/vresearch_pvg.h"
-           
-           static GlobalProperty arm_virt_compat_defaults[] = {
-               { TYPE_VIRTIO_IOMMU_PCI, "aw-bits", "48" },
-          @@ -2877,6 +2878,46 @@
-               }
-           }
-           
-          +/*
-          + * Experimental host-only PVG transport probe. Keep the iOS ramfb unchanged;
-          + * do not advertise an Apple Device Tree node or claim a working guest driver.
-          + * These addresses occupy the gap between virtio-mmio and the platform bus;
-          + * SPI 11/12 are unused by this source's GICv3 IRQ map.
-          + */
-          +#define ASOFT_PVG_GFX_BASE 0x0b000000ULL
-          +#define ASOFT_PVG_IOSFC_BASE 0x0b010000ULL
-          +#define ASOFT_PVG_GFX_SPI 11
-          +#define ASOFT_PVG_IOSFC_SPI 12
-          +
-          +static void create_asoft_pvg_probe(VirtMachineState *vms)
-          +{
-          +    const char *type = vms->asoft_pvg_probe == 2 ? TYPE_VRESEARCH_PVG_REIMS
-          +                                                : TYPE_VRESEARCH_PVG;
-          +    DeviceState *dev;
-          +    SysBusDevice *sbd;
-          +
-          +    if (vms->gic_version != VIRT_GIC_VERSION_3 || vms->secure) {
-          +        error_report("x-asoft-pvg-probe requires gic-version=3,secure=off");
-          +        exit(1);
-          +    }
-          +    if (!object_class_by_name(type)) {
-          +        error_report("x-asoft-pvg-probe: device '%s' unavailable; "
-          +                     "reims requires the matching ASoftware library", type);
-          +        exit(1);
-          +    }
-          +    dev = qdev_new(type);
-          +    sbd = SYS_BUS_DEVICE(dev);
-          +    qdev_set_id(dev, g_strdup("pvg-probe"), &error_fatal);
-          +    qdev_prop_set_uint32(dev, "width", 540);
-          +    qdev_prop_set_uint32(dev, "height", 960);
-          +    sysbus_realize_and_unref(sbd, &error_fatal);
-          +    sysbus_mmio_map(sbd, 0, ASOFT_PVG_GFX_BASE);
-          +    sysbus_mmio_map(sbd, 1, ASOFT_PVG_IOSFC_BASE);
-          +    sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(vms->gic, ASOFT_PVG_GFX_SPI));
-          +    sysbus_connect_irq(sbd, 1, qdev_get_gpio_in(vms->gic, ASOFT_PVG_IOSFC_SPI));
-          +    info_report("virt: experimental PVG probe (%s) mapped; no guest driver", type);
-          +}
-          +
-           static void machvirt_init(MachineState *machine)
-           {
-               VirtMachineState *vms = VIRT_MACHINE(machine);
-          @@ -3157,6 +3198,9 @@
-           
-               create_gic(vms, sysmem);
-               create_msi_controller(vms);
-          +    if (vms->asoft_pvg_probe) {
-          +        create_asoft_pvg_probe(vms);
-          +    }
-           
-               virt_post_cpus_gic_realized(vms, sysmem);
-           
-          @@ -3502,6 +3546,28 @@
-               }
-           
-               vms->virtio_transports = transports;
-          +}
-          +
-          +static char *virt_get_asoft_pvg_probe(Object *obj, Error **errp)
-          +{
-          +    unsigned mode = VIRT_MACHINE(obj)->asoft_pvg_probe;
-          +    return g_strdup(mode == 2 ? "reims" : mode == 1 ? "stub" : "off");
-          +}
-          +
-          +static void virt_set_asoft_pvg_probe(Object *obj, const char *value,
-          +                                    Error **errp)
-          +{
-          +    VirtMachineState *vms = VIRT_MACHINE(obj);
-          +
-          +    if (!strcmp(value, "off")) {
-          +        vms->asoft_pvg_probe = 0;
-          +    } else if (!strcmp(value, "stub")) {
-          +        vms->asoft_pvg_probe = 1;
-          +    } else if (!strcmp(value, "reims")) {
-          +        vms->asoft_pvg_probe = 2;
-          +    } else {
-          +        error_setg(errp, "x-asoft-pvg-probe must be off, stub or reims");
-          +    }
-           }
-           
-           static bool virt_get_dtb_randomness(Object *obj, Error **errp)
-          @@ -4318,6 +4384,12 @@
-                                                     "Set MSI settings. "
-                                                     "Valid values are auto, gicv2m, its and off");
-           
-          +    object_class_property_add_str(oc, "x-asoft-pvg-probe",
-          +                                  virt_get_asoft_pvg_probe,
-          +                                  virt_set_asoft_pvg_probe);
-          +    object_class_property_set_description(oc, "x-asoft-pvg-probe",
-          +        "Experimental host-only PVG probe: off (default), stub, reims");
-          +
-               object_class_property_add_bool(oc, "dtb-randomness",
-                                              virt_get_dtb_randomness,
-                                              virt_set_dtb_randomness);
-          @@ -4392,6 +4464,7 @@
-           
-               /* Supply kaslr-seed and rng-seed by default */
-               vms->dtb_randomness = true;
-          +    vms->asoft_pvg_probe = 0;
-           
-               vms->irqmap = a15irqmap;
-          PVG_PATCH
+          # Encode the patch to preserve context spaces and the final blank context line.
+          base64 --decode > pvg.patch <<'PVG_PATCH_B64'
+          LS0tIGEvaW5jbHVkZS9ody9hcm0vdmlydC5oCisrKyBiL2luY2x1ZGUvaHcvYXJtL3ZpcnQuaApA
+          QCAtMTc3LDYgKzE3Nyw3IEBACiAgICAgYm9vbCByYXM7CiAgICAgYm9vbCBtdGU7CiAgICAgYm9v
+          bCBkdGJfcmFuZG9tbmVzczsKKyAgICB1bnNpZ25lZCBhc29mdF9wdmdfcHJvYmU7IC8qIDA9b2Zm
+          LCAxPXN0dWIsIDI9cmVpbXMgKi8KICAgICBib29sIHNlY29uZF9uc191YXJ0X3ByZXNlbnQ7CiAg
+          ICAgT25PZmZBdXRvIGFjcGk7CiAgICAgVmlydEdJQ1R5cGUgZ2ljX3ZlcnNpb247Ci0tLSBhL2h3
+          L2FybS92aXJ0LmMKKysrIGIvaHcvYXJtL3ZpcnQuYwpAQCAtOTYsNiArOTYsNyBAQAogI2luY2x1
+          ZGUgImh3L2N4bC9jeGxfaG9zdC5oIgogI2luY2x1ZGUgInFlbXUvZ3Vlc3QtcmFuZG9tLmgiCiAj
+          aW5jbHVkZSAiaHcvd2F0Y2hkb2cvc2JzYV9nd2R0LmgiCisjaW5jbHVkZSAiaHcvYXJtL3ZyZXNl
+          YXJjaF9wdmcuaCIKIAogc3RhdGljIEdsb2JhbFByb3BlcnR5IGFybV92aXJ0X2NvbXBhdF9kZWZh
+          dWx0c1tdID0gewogICAgIHsgVFlQRV9WSVJUSU9fSU9NTVVfUENJLCAiYXctYml0cyIsICI0OCIg
+          fSwKQEAgLTI4NzcsNiArMjg3OCw0NiBAQAogICAgIH0KIH0KIAorLyoKKyAqIEV4cGVyaW1lbnRh
+          bCBob3N0LW9ubHkgUFZHIHRyYW5zcG9ydCBwcm9iZS4gS2VlcCB0aGUgaU9TIHJhbWZiIHVuY2hh
+          bmdlZDsKKyAqIGRvIG5vdCBhZHZlcnRpc2UgYW4gQXBwbGUgRGV2aWNlIFRyZWUgbm9kZSBvciBj
+          bGFpbSBhIHdvcmtpbmcgZ3Vlc3QgZHJpdmVyLgorICogVGhlc2UgYWRkcmVzc2VzIG9jY3VweSB0
+          aGUgZ2FwIGJldHdlZW4gdmlydGlvLW1taW8gYW5kIHRoZSBwbGF0Zm9ybSBidXM7CisgKiBTUEkg
+          MTEvMTIgYXJlIHVudXNlZCBieSB0aGlzIHNvdXJjZSdzIEdJQ3YzIElSUSBtYXAuCisgKi8KKyNk
+          ZWZpbmUgQVNPRlRfUFZHX0dGWF9CQVNFIDB4MGIwMDAwMDBVTEwKKyNkZWZpbmUgQVNPRlRfUFZH
+          X0lPU0ZDX0JBU0UgMHgwYjAxMDAwMFVMTAorI2RlZmluZSBBU09GVF9QVkdfR0ZYX1NQSSAxMQor
+          I2RlZmluZSBBU09GVF9QVkdfSU9TRkNfU1BJIDEyCisKK3N0YXRpYyB2b2lkIGNyZWF0ZV9hc29m
+          dF9wdmdfcHJvYmUoVmlydE1hY2hpbmVTdGF0ZSAqdm1zKQoreworICAgIGNvbnN0IGNoYXIgKnR5
+          cGUgPSB2bXMtPmFzb2Z0X3B2Z19wcm9iZSA9PSAyID8gVFlQRV9WUkVTRUFSQ0hfUFZHX1JFSU1T
+          CisgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA6IFRZUEVf
+          VlJFU0VBUkNIX1BWRzsKKyAgICBEZXZpY2VTdGF0ZSAqZGV2OworICAgIFN5c0J1c0RldmljZSAq
+          c2JkOworCisgICAgaWYgKHZtcy0+Z2ljX3ZlcnNpb24gIT0gVklSVF9HSUNfVkVSU0lPTl8zIHx8
+          IHZtcy0+c2VjdXJlKSB7CisgICAgICAgIGVycm9yX3JlcG9ydCgieC1hc29mdC1wdmctcHJvYmUg
+          cmVxdWlyZXMgZ2ljLXZlcnNpb249MyxzZWN1cmU9b2ZmIik7CisgICAgICAgIGV4aXQoMSk7Cisg
+          ICAgfQorICAgIGlmICghb2JqZWN0X2NsYXNzX2J5X25hbWUodHlwZSkpIHsKKyAgICAgICAgZXJy
+          b3JfcmVwb3J0KCJ4LWFzb2Z0LXB2Zy1wcm9iZTogZGV2aWNlICclcycgdW5hdmFpbGFibGU7ICIK
+          KyAgICAgICAgICAgICAgICAgICAgICJyZWltcyByZXF1aXJlcyB0aGUgbWF0Y2hpbmcgQVNvZnR3
+          YXJlIGxpYnJhcnkiLCB0eXBlKTsKKyAgICAgICAgZXhpdCgxKTsKKyAgICB9CisgICAgZGV2ID0g
+          cWRldl9uZXcodHlwZSk7CisgICAgc2JkID0gU1lTX0JVU19ERVZJQ0UoZGV2KTsKKyAgICBxZGV2
+          X3NldF9pZChkZXYsIGdfc3RyZHVwKCJwdmctcHJvYmUiKSwgJmVycm9yX2ZhdGFsKTsKKyAgICBx
+          ZGV2X3Byb3Bfc2V0X3VpbnQzMihkZXYsICJ3aWR0aCIsIDU0MCk7CisgICAgcWRldl9wcm9wX3Nl
+          dF91aW50MzIoZGV2LCAiaGVpZ2h0IiwgOTYwKTsKKyAgICBzeXNidXNfcmVhbGl6ZV9hbmRfdW5y
+          ZWYoc2JkLCAmZXJyb3JfZmF0YWwpOworICAgIHN5c2J1c19tbWlvX21hcChzYmQsIDAsIEFTT0ZU
+          X1BWR19HRlhfQkFTRSk7CisgICAgc3lzYnVzX21taW9fbWFwKHNiZCwgMSwgQVNPRlRfUFZHX0lP
+          U0ZDX0JBU0UpOworICAgIHN5c2J1c19jb25uZWN0X2lycShzYmQsIDAsIHFkZXZfZ2V0X2dwaW9f
+          aW4odm1zLT5naWMsIEFTT0ZUX1BWR19HRlhfU1BJKSk7CisgICAgc3lzYnVzX2Nvbm5lY3RfaXJx
+          KHNiZCwgMSwgcWRldl9nZXRfZ3Bpb19pbih2bXMtPmdpYywgQVNPRlRfUFZHX0lPU0ZDX1NQSSkp
+          OworICAgIGluZm9fcmVwb3J0KCJ2aXJ0OiBleHBlcmltZW50YWwgUFZHIHByb2JlICglcykgbWFw
+          cGVkOyBubyBndWVzdCBkcml2ZXIiLCB0eXBlKTsKK30KKwogc3RhdGljIHZvaWQgbWFjaHZpcnRf
+          aW5pdChNYWNoaW5lU3RhdGUgKm1hY2hpbmUpCiB7CiAgICAgVmlydE1hY2hpbmVTdGF0ZSAqdm1z
+          ID0gVklSVF9NQUNISU5FKG1hY2hpbmUpOwpAQCAtMzE1Nyw2ICszMTk4LDkgQEAKIAogICAgIGNy
+          ZWF0ZV9naWModm1zLCBzeXNtZW0pOwogICAgIGNyZWF0ZV9tc2lfY29udHJvbGxlcih2bXMpOwor
+          ICAgIGlmICh2bXMtPmFzb2Z0X3B2Z19wcm9iZSkgeworICAgICAgICBjcmVhdGVfYXNvZnRfcHZn
+          X3Byb2JlKHZtcyk7CisgICAgfQogCiAgICAgdmlydF9wb3N0X2NwdXNfZ2ljX3JlYWxpemVkKHZt
+          cywgc3lzbWVtKTsKIApAQCAtMzUwMiw2ICszNTQ2LDI4IEBACiAgICAgfQogCiAgICAgdm1zLT52
+          aXJ0aW9fdHJhbnNwb3J0cyA9IHRyYW5zcG9ydHM7Cit9CisKK3N0YXRpYyBjaGFyICp2aXJ0X2dl
+          dF9hc29mdF9wdmdfcHJvYmUoT2JqZWN0ICpvYmosIEVycm9yICoqZXJycCkKK3sKKyAgICB1bnNp
+          Z25lZCBtb2RlID0gVklSVF9NQUNISU5FKG9iaiktPmFzb2Z0X3B2Z19wcm9iZTsKKyAgICByZXR1
+          cm4gZ19zdHJkdXAobW9kZSA9PSAyID8gInJlaW1zIiA6IG1vZGUgPT0gMSA/ICJzdHViIiA6ICJv
+          ZmYiKTsKK30KKworc3RhdGljIHZvaWQgdmlydF9zZXRfYXNvZnRfcHZnX3Byb2JlKE9iamVjdCAq
+          b2JqLCBjb25zdCBjaGFyICp2YWx1ZSwKKyAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg
+          ICAgIEVycm9yICoqZXJycCkKK3sKKyAgICBWaXJ0TWFjaGluZVN0YXRlICp2bXMgPSBWSVJUX01B
+          Q0hJTkUob2JqKTsKKworICAgIGlmICghc3RyY21wKHZhbHVlLCAib2ZmIikpIHsKKyAgICAgICAg
+          dm1zLT5hc29mdF9wdmdfcHJvYmUgPSAwOworICAgIH0gZWxzZSBpZiAoIXN0cmNtcCh2YWx1ZSwg
+          InN0dWIiKSkgeworICAgICAgICB2bXMtPmFzb2Z0X3B2Z19wcm9iZSA9IDE7CisgICAgfSBlbHNl
+          IGlmICghc3RyY21wKHZhbHVlLCAicmVpbXMiKSkgeworICAgICAgICB2bXMtPmFzb2Z0X3B2Z19w
+          cm9iZSA9IDI7CisgICAgfSBlbHNlIHsKKyAgICAgICAgZXJyb3Jfc2V0ZyhlcnJwLCAieC1hc29m
+          dC1wdmctcHJvYmUgbXVzdCBiZSBvZmYsIHN0dWIgb3IgcmVpbXMiKTsKKyAgICB9CiB9CiAKIHN0
+          YXRpYyBib29sIHZpcnRfZ2V0X2R0Yl9yYW5kb21uZXNzKE9iamVjdCAqb2JqLCBFcnJvciAqKmVy
+          cnApCkBAIC00MzE4LDYgKzQzODQsMTIgQEAKICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg
+          ICAgICAgICAgICAgICJTZXQgTVNJIHNldHRpbmdzLiAiCiAgICAgICAgICAgICAgICAgICAgICAg
+          ICAgICAgICAgICAgICAgICAgICAiVmFsaWQgdmFsdWVzIGFyZSBhdXRvLCBnaWN2Mm0sIGl0cyBh
+          bmQgb2ZmIik7CiAKKyAgICBvYmplY3RfY2xhc3NfcHJvcGVydHlfYWRkX3N0cihvYywgIngtYXNv
+          ZnQtcHZnLXByb2JlIiwKKyAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICB2aXJ0X2dl
+          dF9hc29mdF9wdmdfcHJvYmUsCisgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgdmly
+          dF9zZXRfYXNvZnRfcHZnX3Byb2JlKTsKKyAgICBvYmplY3RfY2xhc3NfcHJvcGVydHlfc2V0X2Rl
+          c2NyaXB0aW9uKG9jLCAieC1hc29mdC1wdmctcHJvYmUiLAorICAgICAgICAiRXhwZXJpbWVudGFs
+          IGhvc3Qtb25seSBQVkcgcHJvYmU6IG9mZiAoZGVmYXVsdCksIHN0dWIsIHJlaW1zIik7CisKICAg
+          ICBvYmplY3RfY2xhc3NfcHJvcGVydHlfYWRkX2Jvb2wob2MsICJkdGItcmFuZG9tbmVzcyIsCiAg
+          ICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIHZpcnRfZ2V0X2R0Yl9yYW5kb21uZXNz
+          LAogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICB2aXJ0X3NldF9kdGJfcmFuZG9t
+          bmVzcyk7CkBAIC00MzkyLDYgKzQ0NjQsNyBAQAogCiAgICAgLyogU3VwcGx5IGthc2xyLXNlZWQg
+          YW5kIHJuZy1zZWVkIGJ5IGRlZmF1bHQgKi8KICAgICB2bXMtPmR0Yl9yYW5kb21uZXNzID0gdHJ1
+          ZTsKKyAgICB2bXMtPmFzb2Z0X3B2Z19wcm9iZSA9IDA7CiAKICAgICB2bXMtPmlycW1hcCA9IGEx
+          NWlycW1hcDsKIAo=
+          PVG_PATCH_B64
+          echo 'c00b85121810a90d21dd2f7c30b06a464a1cc897a62e7f2236f40ab3c7772074  pvg.patch' | sha256sum --check
           git -C qemu apply --check "$ROOT/pvg.patch"
           git -C qemu apply "$ROOT/pvg.patch"
           cat > test_probe.py <<'PROBE_PY'
