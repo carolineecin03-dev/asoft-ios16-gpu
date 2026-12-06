@@ -1,0 +1,155 @@
+name: PVG 09 - Reims Vulkan FillBuffer diagnostic
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  reims:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Retrieve validated kernel
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cd "$RUNNER_TEMP"
+          mkdir -p pvg08
+          cd pvg08
+          # The prior run may be red because of the directory hashing error.
+          run_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/artifacts" -f name=pvg-07-1-xnu-build -f per_page=100 --jq '[.artifacts[] | select(.expired == false and .name == "pvg-07-1-xnu-build")][0].workflow_run.id // empty')
+          test -n "$run_id"
+          echo "Reusing kernel from run $run_id"
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name pvg-07-1-xnu-build --dir artifact
+          cp artifact/kernel.development.sweet kernel
+          echo '12814ec4dfc644910dc5b42fef66ed7de4044f76436ab0a40ad772c9b9039ed4  kernel' | sha256sum -c -
+          file kernel
+          git init -q upstream
+          git -C upstream fetch -q --depth=1 https://github.com/alpersamur3/asoft-ios.git 3c8d9d7bbde9c88cd87b736b6ab2dce7ff2d6b25
+          git -C upstream checkout --detach -q FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 3c8d9d7bbde9c88cd87b736b6ab2dce7ff2d6b25
+          printf '%s' 'IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwoiIiJCb290IGEgcHJldmlvdXNseSBidWlsdCBTV0VFVCBYTlUgaW4gYSBkaXNwb3NhYmxlIFZNLCB3aXRob3V0IGFuIGlPUyBkaXNrLiIiIgppbXBvcnQgYXJncGFyc2UsIGhhc2hsaWIsIGltcG9ydGxpYi51dGlsLCBqc29uLCBwYXRobGliLCByZSwgc3VicHJvY2Vzcywgc3lzCnA9YXJncGFyc2UuQXJndW1lbnRQYXJzZXIoZGVzY3JpcHRpb249X19kb2NfXykKcC5hZGRfYXJndW1lbnQoJy0tdXBzdHJlYW0nLHR5cGU9cGF0aGxpYi5QYXRoLHJlcXVpcmVkPVRydWUpCnAuYWRkX2FyZ3VtZW50KCctLWtlcm5lbCcsdHlwZT1wYXRobGliLlBhdGgscmVxdWlyZWQ9VHJ1ZSkKcC5hZGRfYXJndW1lbnQoJy0tcWVtdScsdHlwZT1wYXRobGliLlBhdGgscmVxdWlyZWQ9VHJ1ZSkKcC5hZGRfYXJndW1lbnQoJy0tbW9kZScsY2hvaWNlcz1bJ2Jhc2VsaW5lJywnc3R1YicsJ3JlaW1zJ10scmVxdWlyZWQ9VHJ1ZSkKcC5hZGRfYXJndW1lbnQoJy0tb3V0Jyx0eXBlPXBhdGhsaWIuUGF0aCxyZXF1aXJlZD1UcnVlKQpwLmFkZF9hcmd1bWVudCgnLS1wYWNrLW9ubHknLGFjdGlvbj0nc3RvcmVfdHJ1ZScpCmE9cC5wYXJzZV9hcmdzKCkKYS5vdXQ9YS5vdXQucmVzb2x2ZSgpOyBhLm91dC5ta2RpcihwYXJlbnRzPVRydWUsZXhpc3Rfb2s9VHJ1ZSkKZXhwZWN0ZWQ9JzEyODE0ZWM0ZGZjNjQ0OTEwZGM1YjQyZmVmNjZlZDdkZTQwNDRmNzY0MzZhYjBhNDBhZDc3MmM5YjkwMzllZDQnCmFzc2VydCBoYXNobGliLnNoYTI1NihhLmtlcm5lbC5yZWFkX2J5dGVzKCkpLmhleGRpZ2VzdCgpPT1leHBlY3RlZCwndW5leHBlY3RlZCBrZXJuZWwgaGFzaCcKc3lzLnBhdGguaW5zZXJ0KDAsc3RyKGEudXBzdHJlYW0ucmVzb2x2ZSgpLyd0b29scycpKQppbXBvcnQgbWthZHQsIG1rcGF5bG9hZCwgYWR0CiMgTm8gcHJvcHJpZXRhcnkgZmlybXdhcmUgb3IgdXNlcmxhbmQ6IHByb2R1Y3QgcHJvcGVydGllcyBhcmUgbm90IG5lZWRlZCBmb3IgdGhpcyBlYXJseS1rZXJuZWwgZXhwZXJpbWVudC4KbWthZHQuZDIyYXBfcHJvZHVjdD1sYW1iZGE6IFtdCnJvb3Q9bWthZHQuYnVpbGQoc2VlZD1ieXRlcyhyYW5nZSg2NCkpLHFlbXU9VHJ1ZSxoaWdobWVtPVRydWUpCmlmIGEubW9kZSBpbiAoJ3N0dWInLCdyZWltcycpOgogICAgcm9vdC5jaGlsZHJlbi5hcHBlbmQobWthZHQubm9kZSgnc3dlZXQtcHZnLXByb2JlJyxbCiAgICAgICAgKCdBQVBMLHBoYW5kbGUnLG1rYWR0LnUzMig5OTkpKSwoJ2NvbXBhdGlibGUnLG1rYWR0LmNzdHIoJ3N3ZWV0LHB2Zy1wcm9iZScpKSwKICAgICAgICAoJ3JlZycsbWthZHQudTY0KDB4MGIwMDAwMDAsMHgxMDAwMCwweDBiMDEwMDAwLDB4MTAwMDApKV0pKQphZHRfcGF0aD1hLm91dC8nZGlhZ25vc3RpYy5hZHQnOyBhZHRfcGF0aC53cml0ZV9ieXRlcyhhZHQuc2VyaWFsaXplKHJvb3QpKQpjbWRsaW5lPSdkZWJ1Zz0weGMgc2VyaWFsPTMgY3B1cz0xIGtlZXBzeW1zPTEgc3dlZXRwdmdhYmk9MSByZD1kaXNrOTlzOTknCmlmIGEubW9kZSBpbiAoJ3N0dWInLCdyZWltcycpOiBjbWRsaW5lKz0nIHN3ZWV0cHZnPScrKCczJyBpZiBhLm1vZGU9PSdyZWltcycgZWxzZSAnMicpCnBheWxvYWQsaW5mbz1ta3BheWxvYWQuYnVpbGQoc3RyKGEua2VybmVsKSxzdHIoYWR0X3BhdGgpLGNtZGxpbmUpCihhLm91dC8ncGF5bG9hZC1pbmZvLmpzb24nKS53cml0ZV90ZXh0KGpzb24uZHVtcHMoaW5mbyxpbmRlbnQ9MikrJ1xuJykKc3BlYz1pbXBvcnRsaWIudXRpbC5zcGVjX2Zyb21fZmlsZV9sb2NhdGlvbigncXMnLGEudXBzdHJlYW0vJ3Rvb2xzL3FlbXUtc3dlZXQucHknKTsgcXM9aW1wb3J0bGliLnV0aWwubW9kdWxlX2Zyb21fc3BlYyhzcGVjKTsgc3BlYy5sb2FkZXIuZXhlY19tb2R1bGUocXMpCnBhLGltZyxiYSxlbnRyeT1xcy5idWlsZF9pbWFnZShwYXlsb2FkKQpyYW09YS5vdXQvJ3JhbS5iaW4nOyBzdHViPWEub3V0LydzdHViLmJpbicKcmFtLndyaXRlX2J5dGVzKGltZyk7IHN0dWIud3JpdGVfYnl0ZXMocXMuc3R1YihiYSxlbnRyeSkpCmlmIGEucGFja19vbmx5OgogICAgcHJpbnQoJ1BBU1M6IGFjdHVhbCBrZXJuZWwgcGFja2FnZWQ7IG1vZGUnLGEubW9kZSwnUkFNIGltYWdlJyxsZW4oaW1nKSwnZW50cnknLGhleChlbnRyeSkpCiAgICBzeXMuZXhpdCgwKQpjcHVzPXN1YnByb2Nlc3MuY2hlY2tfb3V0cHV0KFtzdHIoYS5xZW11KSwnLU0nLCd2aXJ0JywnLWNwdScsJ2hlbHAnXSx0ZXh0PVRydWUpCmNwdT0nY29ydGV4LWE3NicgaWYgcmUuc2VhcmNoKHInXGJjb3J0ZXgtYTc2XGInLGNwdXMpIGVsc2UgJ21heCcKc2VyaWFsPWEub3V0LydzZXJpYWwudHh0JzsgcWxvZz1hLm91dC8ncWVtdS5sb2cnCm1hY2hpbmU9J3ZpcnQsZ2ljLXZlcnNpb249MycKaWYgYS5tb2RlIGluICgnc3R1YicsJ3JlaW1zJyk6IG1hY2hpbmUrPScseC1hc29mdC1wdmctcHJvYmU9JythLm1vZGUKaWYgYS5tb2RlPT0ncmVpbXMnOiBtYWNoaW5lKz0nLG1lbW9yeS1iYWNrZW5kPW0wJwpjbWQ9W3N0cihhLnFlbXUpLCctTScsbWFjaGluZSwnLWNwdScsY3B1LCctc21wJywnMScsJy1tJywnN0cnLCctYWNjZWwnLCd0Y2cnLCctZGlzcGxheScsJ25vbmUnLCctbW9uaXRvcicsJ25vbmUnLCctcGFyYWxsZWwnLCdub25lJywnLXNlcmlhbCcsJ2ZpbGU6JytzdHIoc2VyaWFsKSwnLW5pYycsJ25vbmUnLCctbm8tcmVib290JywnLWRldmljZScsJ3JhbWZiJywnLWRldmljZScsJ2xvYWRlcixmaWxlPScrc3RyKHJhbSkrJyxhZGRyPScraGV4KHBhKSsnLGZvcmNlLXJhdz1vbicsJy1kZXZpY2UnLCdsb2FkZXIsZmlsZT0nK3N0cihzdHViKSsnLGFkZHI9JytoZXgocXMuU1RVQl9QQSkrJyxmb3JjZS1yYXc9b24nLCctZGV2aWNlJywnbG9hZGVyLGFkZHI9JytoZXgocXMuU1RVQl9QQSkrJyxjcHUtbnVtPTAnXQppZiBhLm1vZGU9PSdyZWltcyc6IGNtZC5leHRlbmQoWyctb2JqZWN0JywnbWVtb3J5LWJhY2tlbmQtbWVtZmQsaWQ9bTAsc2l6ZT03RyxzaGFyZT1vbiddKQooYS5vdXQvJ2NvbW1hbmQuanNvbicpLndyaXRlX3RleHQoanNvbi5kdW1wcyhjbWQsaW5kZW50PTIpKydcbicpCiMgQW4gZWFybHkta2VybmVsIHRlc3Qgd2l0aCBubyBkaXNrIGlzIGV4cGVjdGVkIHRvIHdhaXQgZm9yIHJvb3Qgb3IgZmFpbCBsYXRlci4Kd2l0aCAoYS5vdXQvJ3FlbXUtY29uc29sZS50eHQnKS5vcGVuKCd3YicpIGFzIGxvZzoKICAgIHRyeToKICAgICAgICBwcm9jPXN1YnByb2Nlc3MucnVuKGNtZCxzdGRvdXQ9bG9nLHN0ZGVycj1sb2csdGltZW91dD0xMjApCiAgICAgICAgdGVybWluYXRpb249eydyZXR1cm5jb2RlJzpwcm9jLnJldHVybmNvZGV9CiAgICBleGNlcHQgc3VicHJvY2Vzcy5UaW1lb3V0RXhwaXJlZDoKICAgICAgICB0ZXJtaW5hdGlvbj17J3RpbWVvdXRfc2Vjb25kcyc6MTIwfQp0ZXh0PXNlcmlhbC5yZWFkX3RleHQoZXJyb3JzPSdyZXBsYWNlJykgaWYgc2VyaWFsLmV4aXN0cygpIGVsc2UgJycKcmVzdWx0PXsnbW9kZSc6YS5tb2RlLCdjcHUnOmNwdSwnc2VyaWFsX2J5dGVzJzpsZW4odGV4dCksJ3BsYXRmb3JtX3JlZ2lzdGVyZWQnOidTV0VFVDogcGxhdGZvcm0gZXhwZXJ0IHJlZ2lzdGVyZWQnIGluIHRleHQsJ2FiaV9yZWdpc3RlcmVkJzonU1dFRVQgUFZHIEFCSTogZGlhZ25vc3RpYyBzZXJ2aWNlIHJlZ2lzdGVyZWQnIGluIHRleHQsJ3JlZ2lzdGVyX2Rpc2NvdmVyeSc6J1NXRUVUIFBWRzogUEFTUyByZWdpc3RlciBkaXNjb3ZlcnknIGluIHRleHQsJ25vcF90cmFuc3BvcnQnOidTV0VFVCBQVkc6IFBBU1MgTk9QIHRyYW5zcG9ydCcgaW4gdGV4dCwnZmlsbF9yZWFkYmFjayc6J1NXRUVUIFBWRzogZmlsbCByZWFkYmFjayBQQVNTJyBpbiB0ZXh0LCdwYW5pY19zZWVuJzpib29sKHJlLnNlYXJjaChyJ3BhbmljXChjcHV8cGFuaWM6fERlYnVnZ2VyIG1lc3NhZ2U6IHBhbmljJyx0ZXh0LHJlLkkpKSwqKnRlcm1pbmF0aW9ufQooYS5vdXQvJ3Jlc3VsdC5qc29uJykud3JpdGVfdGV4dChqc29uLmR1bXBzKHJlc3VsdCxpbmRlbnQ9MikrJ1xuJykKcHJpbnQoanNvbi5kdW1wcyhyZXN1bHQsaW5kZW50PTIpKTtwcmludCh0ZXh0Wy0xMjAwMDpdKQpyYW0udW5saW5rKG1pc3Npbmdfb2s9VHJ1ZSkKIyBEb24ndCB0cmVhdCB0aW1lb3V0IG9yIHRoZSBwcmVzZW5jZSBvZiBhIGtlcm5lbCBmaWxlIGFzIGEgc3VjY2Vzc2Z1bCBwcm9iZS4Kc3lzLmV4aXQoMCBpZiBub3QgcmVzdWx0WydwYW5pY19zZWVuJ10gYW5kIHJlc3VsdFsnYWJpX3JlZ2lzdGVyZWQnXSBhbmQgKGEubW9kZT09J2Jhc2VsaW5lJyBvciAocmVzdWx0WydyZWdpc3Rlcl9kaXNjb3ZlcnknXSBhbmQgcmVzdWx0Wydub3BfdHJhbnNwb3J0J10gYW5kIChhLm1vZGUhPSdyZWltcycgb3IgcmVzdWx0WydmaWxsX3JlYWRiYWNrJ10pKSkgZWxzZSAxKQo=' | base64 -d > boot_probe.py
+          echo 'f98e67ebf2f235f3dd0f6da0bb4f48eaeb1b1c5b557d9c9b9ae214da446a4a56  boot_probe.py' | sha256sum -c -
+          python3 -m py_compile boot_probe.py
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y build-essential git python3 python3-venv python3-pip ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev libslirp-dev libcap-ng-dev clang lld cmake llvm spirv-tools libvulkan-dev mesa-vulkan-drivers vulkan-tools libx11-dev libxext-dev libxrandr-dev libxi-dev libxcursor-dev libxfixes-dev libwayland-dev libxkbcommon-dev libdrm-dev libgbm-dev libudev-dev libxss-dev libxtst-dev libxinerama-dev libxrender-dev libasound2-dev libpulse-dev libdecor-0-dev libegl-dev libgl-dev libgles-dev libibus-1.0-dev
+      - name: Build Reims and Metal2Vulkan
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd "$RUNNER_TEMP/pvg08"
+          ROOT="$PWD"
+          exec > >(tee "$GITHUB_WORKSPACE/out/reims-build.log") 2>&1
+          fetch_exact() {
+            git init -q "$1"
+            git -C "$1" fetch -q --depth=1 "$2" "$3"
+            git -C "$1" checkout --detach -q FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$3"
+          }
+          fetch_exact reims https://github.com/alpersamur3/reims-vgpu.git 47e0c02fbe3106bd4d4b21703b81a382401d1205
+          fetch_exact metal2vulkan https://github.com/alpersamur3/metal2vulkan.git 2746ee0b2c8acc64cf1b30baf0881b8a4ac5d9c8
+          printf '%s' 'IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwoiIiJHZW5lcmF0ZSBhIGxvY2FsLXNvdXJjZSBDYXJnby50b21sOyBieSBkZWZhdWx0IG9ubHkgd3JpdGUgdG8gYW4gb3V0cHV0IGZpbGUuIiIiCmltcG9ydCBhcmdwYXJzZSxwYXRobGliLHJlLHRvbWxsaWIKcD1hcmdwYXJzZS5Bcmd1bWVudFBhcnNlcihkZXNjcmlwdGlvbj1fX2RvY19fKTsgcC5hZGRfYXJndW1lbnQoJ3JlaW1zJyx0eXBlPXBhdGhsaWIuUGF0aCk7IHAuYWRkX2FyZ3VtZW50KCdtZXRhbDJ2dWxrYW4nLHR5cGU9cGF0aGxpYi5QYXRoKTsgcC5hZGRfYXJndW1lbnQoJy0tb3V0cHV0Jyx0eXBlPXBhdGhsaWIuUGF0aCxkZWZhdWx0PXBhdGhsaWIuUGF0aCgnQ2FyZ28ubG9jYWwudG9tbCcpKTsgYT1wLnBhcnNlX2FyZ3MoKQpzb3VyY2U9YS5yZWltcy8nQ2FyZ28udG9tbCc7IHRleHQ9c291cmNlLnJlYWRfdGV4dCgpOyBtPWEubWV0YWwydnVsa2FuLnJlc29sdmUoKQpmb3IgbmFtZSBpbiBbJ21ldGFsMnZ1bGthbicsJ21ldGFsMnZ1bGthbi1ydW50aW1lJywnbWV0YWwydnVsa2FuLWFpciddOgogICAgZD1tLydjcmF0ZXMnL25hbWUKICAgIGRhdGE9dG9tbGxpYi5sb2FkcygoZC8nQ2FyZ28udG9tbCcpLnJlYWRfdGV4dCgpKQogICAgYXNzZXJ0IGRhdGFbJ3BhY2thZ2UnXVsnbmFtZSddPT1uYW1lLCAobmFtZSxkKQogICAgYXNzZXJ0IGRhdGFbJ3BhY2thZ2UnXVsndmVyc2lvbiddPT0nMC4yLjAnLCAobmFtZSxkYXRhWydwYWNrYWdlJ11bJ3ZlcnNpb24nXSkKZm9yIG5hbWUgaW4gWydtZXRhbDJ2dWxrYW4tcnVudGltZScsJ21ldGFsMnZ1bGthbiddOgogICAgaW1wb3J0IGpzb24KICAgIHJlcGxhY2VtZW50PWYne25hbWV9ID0ge3sgcGF0aCA9IHtqc29uLmR1bXBzKHN0cihtIC8gImNyYXRlcyIgLyBuYW1lKSl9IH19JwogICAgdGV4dCxuPXJlLnN1Ym4ocideJytyZS5lc2NhcGUobmFtZSkrcidccyo9XHMqXHtccypnaXRccyo9LipcfVxzKiQnLGxhbWJkYSBfOnJlcGxhY2VtZW50LHRleHQsY291bnQ9MSxmbGFncz1yZS5NKQogICAgYXNzZXJ0IG49PTEsIG5hbWUKIyBSZW1vdmUgdGhlIHN0YWxlIFdpbmRvd3Mtb25seSBwYXRjaCBzZWN0aW9uLCBhZnRlciBjaGVja2luZyBpdCBjb250YWlucyBvbmx5IHRoZSBleHBlY3RlZCBlbnRyaWVzLgpzZWN0aW9uPSJbcGF0Y2guJ2h0dHBzOi8vZ2l0aHViLmNvbS9zdGVlbGJyYWluL21ldGFsMnZ1bGthbiddIgphc3NlcnQgdGV4dC5jb3VudChzZWN0aW9uKT09MQpiZWZvcmUsYWZ0ZXI9dGV4dC5zcGxpdChzZWN0aW9uLDEpCmFzc2VydCBub3QgcmUuc2VhcmNoKHInXlxbJyxhZnRlcixyZS5NKSwgJ3VuZXhwZWN0ZWQgc2VjdGlvbnMgYWZ0ZXIgcGF0Y2g7IGluc3BlY3QgbWFudWFsbHknCmFzc2VydCBzZXQodG9tbGxpYi5sb2FkcyhzZWN0aW9uK2FmdGVyKVsncGF0Y2gnXVsnaHR0cHM6Ly9naXRodWIuY29tL3N0ZWVsYnJhaW4vbWV0YWwydnVsa2FuJ10pPT17J21ldGFsMnZ1bGthbi1ydW50aW1lJywnbWV0YWwydnVsa2FuJywnbWV0YWwydnVsa2FuLWFpcid9CnRleHQ9YmVmb3JlLnJzdHJpcCgpKydcbic7IGRhdGE9dG9tbGxpYi5sb2Fkcyh0ZXh0KQphc3NlcnQgJ3BhdGNoJyBub3QgaW4gZGF0YQphc3NlcnQgYWxsKCdwYXRoJyBpbiBkYXRhWyd3b3Jrc3BhY2UnXVsnZGVwZW5kZW5jaWVzJ11bbl0gZm9yIG4gaW4gKCdtZXRhbDJ2dWxrYW4nLCdtZXRhbDJ2dWxrYW4tcnVudGltZScpKQppZiBhLm91dHB1dC5yZXNvbHZlKCk9PXNvdXJjZS5yZXNvbHZlKCk6IHJhaXNlIFN5c3RlbUV4aXQoJ1JlZnVzaW5nIHRvIG92ZXJ3cml0ZSBvcmlnaW5hbDsgc2F2ZSBhIGNvcHkgYW5kIGJhY2sgaXQgdXAgbWFudWFsbHkuJykKYS5vdXRwdXQud3JpdGVfdGV4dCh0ZXh0KTsgcHJpbnQoJ1BBU1M6IGxvY2FsIG1hbmlmZXN0IGdlbmVyYXRlZCwgVE9NTCB2YWxpZDsgY2FyZ28gcmVzb2x1dGlvbiBub3QgdGVzdGVkOicsYS5vdXRwdXQpCg==' | base64 -d > prepare_reims.py
+          echo '617cd7b9c076fe7c3e398799dc4f86f5ba45e3c9214e5c9818f9a479dcd6558a  prepare_reims.py' | sha256sum -c -
+          python3 prepare_reims.py reims metal2vulkan --output Cargo.local.toml
+          cp reims/Cargo.toml reims/Cargo.toml.original
+          cp Cargo.local.toml reims/Cargo.toml
+          cd reims
+          rustup toolchain install 1.98.1 --profile minimal
+          export CARGO_TARGET_DIR="$ROOT/reims-target"
+          export RUST_BACKTRACE=1
+          export CARGO_TERM_COLOR=never
+          export CARGO_BUILD_JOBS=2
+          cargo +1.98.1 rustc -v --release -p reims-vgpu-c --lib --no-default-features --features vulkan,guest-arm64 --crate-type staticlib -- --print native-static-libs 2>&1 | tee "$GITHUB_WORKSPACE/out/native-libs.log"
+          test -s "$CARGO_TARGET_DIR/release/libreims_vgpu_c.a"
+          native_libs=$(sed -n 's/^note: native-static-libs: //p' "$GITHUB_WORKSPACE/out/native-libs.log" | tail -1)
+          test -n "$native_libs"
+          mkdir -p "$ROOT/prefix/lib/pkgconfig" "$ROOT/prefix/include"
+          cp crates/reims-vgpu-c/include/reims_vgpu.h "$ROOT/prefix/include/"
+          cp "$CARGO_TARGET_DIR/release/libreims_vgpu_c.a" "$ROOT/prefix/lib/libreims_vgpu.a"
+          cat > "$ROOT/prefix/lib/pkgconfig/reims-vgpu.pc" <<EOF
+          Name: reims-vgpu
+          Description: ASoftware PVG host backend
+          Version: 0.1.0
+          Libs: -L$ROOT/prefix/lib -lreims_vgpu
+          Libs.private: $native_libs
+          Cflags: -I$ROOT/prefix/include
+          EOF
+          export PKG_CONFIG_PATH="$ROOT/prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          pkg-config --static --cflags --libs reims-vgpu
+      - name: Build QEMU with Reims
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd "$RUNNER_TEMP/pvg08"
+          exec > >(tee "$GITHUB_WORKSPACE/out/qemu-build.log") 2>&1
+          git init -q qemu
+          git -C qemu fetch -q --depth=1 https://github.com/alpersamur3/qemu-sptm.git 4f2230d2b992fe15225a2c5b4c8d8c8f6f67090c
+          git -C qemu checkout --detach -q FETCH_HEAD
+          printf '%s' 'LS0tIGEvaW5jbHVkZS9ody9hcm0vdmlydC5oCisrKyBiL2luY2x1ZGUvaHcvYXJtL3ZpcnQuaApAQCAtMTc3LDYgKzE3Nyw3IEBACiAgICAgYm9vbCByYXM7CiAgICAgYm9vbCBtdGU7CiAgICAgYm9vbCBkdGJfcmFuZG9tbmVzczsKKyAgICB1bnNpZ25lZCBhc29mdF9wdmdfcHJvYmU7IC8qIDA9b2ZmLCAxPXN0dWIsIDI9cmVpbXMgKi8KICAgICBib29sIHNlY29uZF9uc191YXJ0X3ByZXNlbnQ7CiAgICAgT25PZmZBdXRvIGFjcGk7CiAgICAgVmlydEdJQ1R5cGUgZ2ljX3ZlcnNpb247Ci0tLSBhL2h3L2FybS92aXJ0LmMKKysrIGIvaHcvYXJtL3ZpcnQuYwpAQCAtOTYsNiArOTYsNyBAQAogI2luY2x1ZGUgImh3L2N4bC9jeGxfaG9zdC5oIgogI2luY2x1ZGUgInFlbXUvZ3Vlc3QtcmFuZG9tLmgiCiAjaW5jbHVkZSAiaHcvd2F0Y2hkb2cvc2JzYV9nd2R0LmgiCisjaW5jbHVkZSAiaHcvYXJtL3ZyZXNlYXJjaF9wdmcuaCIKIAogc3RhdGljIEdsb2JhbFByb3BlcnR5IGFybV92aXJ0X2NvbXBhdF9kZWZhdWx0c1tdID0gewogICAgIHsgVFlQRV9WSVJUSU9fSU9NTVVfUENJLCAiYXctYml0cyIsICI0OCIgfSwKQEAgLTI4NzcsNiArMjg3OCw0NiBAQAogICAgIH0KIH0KIAorLyoKKyAqIEV4cGVyaW1lbnRhbCBob3N0LW9ubHkgUFZHIHRyYW5zcG9ydCBwcm9iZS4gS2VlcCB0aGUgaU9TIHJhbWZiIHVuY2hhbmdlZDsKKyAqIGRvIG5vdCBhZHZlcnRpc2UgYW4gQXBwbGUgRGV2aWNlIFRyZWUgbm9kZSBvciBjbGFpbSBhIHdvcmtpbmcgZ3Vlc3QgZHJpdmVyLgorICogVGhlc2UgYWRkcmVzc2VzIG9jY3VweSB0aGUgZ2FwIGJldHdlZW4gdmlydGlvLW1taW8gYW5kIHRoZSBwbGF0Zm9ybSBidXM7CisgKiBTUEkgMTEvMTIgYXJlIHVudXNlZCBieSB0aGlzIHNvdXJjZSdzIEdJQ3YzIElSUSBtYXAuCisgKi8KKyNkZWZpbmUgQVNPRlRfUFZHX0dGWF9CQVNFIDB4MGIwMDAwMDBVTEwKKyNkZWZpbmUgQVNPRlRfUFZHX0lPU0ZDX0JBU0UgMHgwYjAxMDAwMFVMTAorI2RlZmluZSBBU09GVF9QVkdfR0ZYX1NQSSAxMQorI2RlZmluZSBBU09GVF9QVkdfSU9TRkNfU1BJIDEyCisKK3N0YXRpYyB2b2lkIGNyZWF0ZV9hc29mdF9wdmdfcHJvYmUoVmlydE1hY2hpbmVTdGF0ZSAqdm1zKQoreworICAgIGNvbnN0IGNoYXIgKnR5cGUgPSB2bXMtPmFzb2Z0X3B2Z19wcm9iZSA9PSAyID8gVFlQRV9WUkVTRUFSQ0hfUFZHX1JFSU1TCisgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA6IFRZUEVfVlJFU0VBUkNIX1BWRzsKKyAgICBEZXZpY2VTdGF0ZSAqZGV2OworICAgIFN5c0J1c0RldmljZSAqc2JkOworCisgICAgaWYgKHZtcy0+Z2ljX3ZlcnNpb24gIT0gVklSVF9HSUNfVkVSU0lPTl8zIHx8IHZtcy0+c2VjdXJlKSB7CisgICAgICAgIGVycm9yX3JlcG9ydCgieC1hc29mdC1wdmctcHJvYmUgcmVxdWlyZXMgZ2ljLXZlcnNpb249MyxzZWN1cmU9b2ZmIik7CisgICAgICAgIGV4aXQoMSk7CisgICAgfQorICAgIGlmICghb2JqZWN0X2NsYXNzX2J5X25hbWUodHlwZSkpIHsKKyAgICAgICAgZXJyb3JfcmVwb3J0KCJ4LWFzb2Z0LXB2Zy1wcm9iZTogZGV2aWNlICclcycgdW5hdmFpbGFibGU7ICIKKyAgICAgICAgICAgICAgICAgICAgICJyZWltcyByZXF1aXJlcyB0aGUgbWF0Y2hpbmcgQVNvZnR3YXJlIGxpYnJhcnkiLCB0eXBlKTsKKyAgICAgICAgZXhpdCgxKTsKKyAgICB9CisgICAgZGV2ID0gcWRldl9uZXcodHlwZSk7CisgICAgc2JkID0gU1lTX0JVU19ERVZJQ0UoZGV2KTsKKyAgICBvYmplY3RfcHJvcGVydHlfYWRkX2NoaWxkKE9CSkVDVCh2bXMpLCAicHZnLXByb2JlIiwgT0JKRUNUKGRldikpOworICAgIHFkZXZfcHJvcF9zZXRfdWludDMyKGRldiwgIndpZHRoIiwgNTQwKTsKKyAgICBxZGV2X3Byb3Bfc2V0X3VpbnQzMihkZXYsICJoZWlnaHQiLCA5NjApOworICAgIHN5c2J1c19yZWFsaXplX2FuZF91bnJlZihzYmQsICZlcnJvcl9mYXRhbCk7CisgICAgc3lzYnVzX21taW9fbWFwKHNiZCwgMCwgQVNPRlRfUFZHX0dGWF9CQVNFKTsKKyAgICBzeXNidXNfbW1pb19tYXAoc2JkLCAxLCBBU09GVF9QVkdfSU9TRkNfQkFTRSk7CisgICAgc3lzYnVzX2Nvbm5lY3RfaXJxKHNiZCwgMCwgcWRldl9nZXRfZ3Bpb19pbih2bXMtPmdpYywgQVNPRlRfUFZHX0dGWF9TUEkpKTsKKyAgICBzeXNidXNfY29ubmVjdF9pcnEoc2JkLCAxLCBxZGV2X2dldF9ncGlvX2luKHZtcy0+Z2ljLCBBU09GVF9QVkdfSU9TRkNfU1BJKSk7CisgICAgaW5mb19yZXBvcnQoInZpcnQ6IGV4cGVyaW1lbnRhbCBQVkcgcHJvYmUgKCVzKSBtYXBwZWQ7IG5vIGd1ZXN0IGRyaXZlciIsIHR5cGUpOworfQorCiBzdGF0aWMgdm9pZCBtYWNodmlydF9pbml0KE1hY2hpbmVTdGF0ZSAqbWFjaGluZSkKIHsKICAgICBWaXJ0TWFjaGluZVN0YXRlICp2bXMgPSBWSVJUX01BQ0hJTkUobWFjaGluZSk7CkBAIC0zMTU3LDYgKzMxOTgsOSBAQAogCiAgICAgY3JlYXRlX2dpYyh2bXMsIHN5c21lbSk7CiAgICAgY3JlYXRlX21zaV9jb250cm9sbGVyKHZtcyk7CisgICAgaWYgKHZtcy0+YXNvZnRfcHZnX3Byb2JlKSB7CisgICAgICAgIGNyZWF0ZV9hc29mdF9wdmdfcHJvYmUodm1zKTsKKyAgICB9CiAKICAgICB2aXJ0X3Bvc3RfY3B1c19naWNfcmVhbGl6ZWQodm1zLCBzeXNtZW0pOwogCkBAIC0zNTAyLDYgKzM1NDYsMjggQEAKICAgICB9CiAKICAgICB2bXMtPnZpcnRpb190cmFuc3BvcnRzID0gdHJhbnNwb3J0czsKK30KKworc3RhdGljIGNoYXIgKnZpcnRfZ2V0X2Fzb2Z0X3B2Z19wcm9iZShPYmplY3QgKm9iaiwgRXJyb3IgKiplcnJwKQoreworICAgIHVuc2lnbmVkIG1vZGUgPSBWSVJUX01BQ0hJTkUob2JqKS0+YXNvZnRfcHZnX3Byb2JlOworICAgIHJldHVybiBnX3N0cmR1cChtb2RlID09IDIgPyAicmVpbXMiIDogbW9kZSA9PSAxID8gInN0dWIiIDogIm9mZiIpOworfQorCitzdGF0aWMgdm9pZCB2aXJ0X3NldF9hc29mdF9wdmdfcHJvYmUoT2JqZWN0ICpvYmosIGNvbnN0IGNoYXIgKnZhbHVlLAorICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgRXJyb3IgKiplcnJwKQoreworICAgIFZpcnRNYWNoaW5lU3RhdGUgKnZtcyA9IFZJUlRfTUFDSElORShvYmopOworCisgICAgaWYgKCFzdHJjbXAodmFsdWUsICJvZmYiKSkgeworICAgICAgICB2bXMtPmFzb2Z0X3B2Z19wcm9iZSA9IDA7CisgICAgfSBlbHNlIGlmICghc3RyY21wKHZhbHVlLCAic3R1YiIpKSB7CisgICAgICAgIHZtcy0+YXNvZnRfcHZnX3Byb2JlID0gMTsKKyAgICB9IGVsc2UgaWYgKCFzdHJjbXAodmFsdWUsICJyZWltcyIpKSB7CisgICAgICAgIHZtcy0+YXNvZnRfcHZnX3Byb2JlID0gMjsKKyAgICB9IGVsc2UgeworICAgICAgICBlcnJvcl9zZXRnKGVycnAsICJ4LWFzb2Z0LXB2Zy1wcm9iZSBtdXN0IGJlIG9mZiwgc3R1YiBvciByZWltcyIpOworICAgIH0KIH0KIAogc3RhdGljIGJvb2wgdmlydF9nZXRfZHRiX3JhbmRvbW5lc3MoT2JqZWN0ICpvYmosIEVycm9yICoqZXJycCkKQEAgLTQzMTgsNiArNDM4NCwxMiBAQAogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIlNldCBNU0kgc2V0dGluZ3MuICIKICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICJWYWxpZCB2YWx1ZXMgYXJlIGF1dG8sIGdpY3YybSwgaXRzIGFuZCBvZmYiKTsKIAorICAgIG9iamVjdF9jbGFzc19wcm9wZXJ0eV9hZGRfc3RyKG9jLCAieC1hc29mdC1wdmctcHJvYmUiLAorICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIHZpcnRfZ2V0X2Fzb2Z0X3B2Z19wcm9iZSwKKyAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICB2aXJ0X3NldF9hc29mdF9wdmdfcHJvYmUpOworICAgIG9iamVjdF9jbGFzc19wcm9wZXJ0eV9zZXRfZGVzY3JpcHRpb24ob2MsICJ4LWFzb2Z0LXB2Zy1wcm9iZSIsCisgICAgICAgICJFeHBlcmltZW50YWwgaG9zdC1vbmx5IFBWRyBwcm9iZTogb2ZmIChkZWZhdWx0KSwgc3R1YiwgcmVpbXMiKTsKKwogICAgIG9iamVjdF9jbGFzc19wcm9wZXJ0eV9hZGRfYm9vbChvYywgImR0Yi1yYW5kb21uZXNzIiwKICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgdmlydF9nZXRfZHRiX3JhbmRvbW5lc3MsCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIHZpcnRfc2V0X2R0Yl9yYW5kb21uZXNzKTsKQEAgLTQzOTIsNiArNDQ2NCw3IEBACiAKICAgICAvKiBTdXBwbHkga2FzbHItc2VlZCBhbmQgcm5nLXNlZWQgYnkgZGVmYXVsdCAqLwogICAgIHZtcy0+ZHRiX3JhbmRvbW5lc3MgPSB0cnVlOworICAgIHZtcy0+YXNvZnRfcHZnX3Byb2JlID0gMDsKIAogICAgIHZtcy0+aXJxbWFwID0gYTE1aXJxbWFwOwogCg==' | base64 -d > pvg.patch
+          echo '52c17758cae23bc08d33ef45e39ab2a66931bd1bc8c965ed483474b27135234b  pvg.patch' | sha256sum -c -
+          printf '%s' 'ZGlmZiAtLWdpdCBhL2Jsb2NrL2ZpbGUtcG9zaXguYyBiL2Jsb2NrL2ZpbGUtcG9zaXguYwotLS0gYS9ibG9jay9maWxlLXBvc2l4LmMKKysrIGIvYmxvY2svZmlsZS1wb3NpeC5jCkBAIC0yMTQ5LDcgKzIxNDksNyBAQAogI2lmICFkZWZpbmVkKEVNU0NSSVBURU4pICYmICFkZWZpbmVkKF9fR05VX18pCiBzdGF0aWMKICNlbmRpZgotc3NpemVfdCBjb3B5X2ZpbGVfcmFuZ2UoaW50IGluX2ZkLCBvZmZfdCAqaW5fb2ZmLCBpbnQgb3V0X2ZkLAorc3NpemVfdCBxZW11X2NvcHlfZmlsZV9yYW5nZV9mYWxsYmFjayhpbnQgaW5fZmQsIG9mZl90ICppbl9vZmYsIGludCBvdXRfZmQsCiAgICAgICAgICAgICAgICAgICAgICAgICBvZmZfdCAqb3V0X29mZiwgc2l6ZV90IGxlbiwgdW5zaWduZWQgaW50IGZsYWdzKQogewogI2lmZGVmIF9fTlJfY29weV9maWxlX3JhbmdlCkBAIC0yMTYwLDYgKzIxNjAsNyBAQAogICAgIHJldHVybiAtMTsKICNlbmRpZgogfQorI2RlZmluZSBjb3B5X2ZpbGVfcmFuZ2UgcWVtdV9jb3B5X2ZpbGVfcmFuZ2VfZmFsbGJhY2sKICNlbmRpZgogCiAvKgo=' | base64 -d > copy-range.patch
+          echo '982d96907472e226fb0d293b499e7f7194b5625ca34f6a83606f72d636c44de5  copy-range.patch' | sha256sum -c -
+          git -C qemu apply --check "$PWD/pvg.patch"
+          git -C qemu apply "$PWD/pvg.patch"
+          git -C qemu apply --check "$PWD/copy-range.patch"
+          git -C qemu apply "$PWD/copy-range.patch"
+          python3 - <<'PY_SHM'
+          from pathlib import Path
+          p=Path('qemu/util/oslib-posix.c')
+          s=p.read_text(); a=s.index('static int shm_unlink(const char *name) {'); b=s.index('#define MAX_MEM_PREALLOC_THREAD_COUNT 32')
+          assert a < b and 'static int shm_open(' in s[a:b]
+          p.write_text(s[:a]+'#ifdef __ANDROID__\n'+s[a:b]+'#endif /* __ANDROID__ */\n\n'+s[b:])
+          PY_SHM
+          printf '%s' 'ZGlmZiAtLWdpdCBhL3RhcmdldC9hcm0vdGNnL25hdGl2ZS1lbDAuYyBiL3RhcmdldC9hcm0vdGNnL25hdGl2ZS1lbDAuYwotLS0gYS90YXJnZXQvYXJtL3RjZy9uYXRpdmUtZWwwLmMKKysrIGIvdGFyZ2V0L2FybS90Y2cvbmF0aXZlLWVsMC5jCkBAIC0zNjQ4LDYgKzM2NDgsMTMgQEAKIAogI2Vsc2UgLyogbm90IGFuIEFBcmNoNjQgTGludXggaG9zdCAqLwogCisvKiBBU09GVF9XSE8gc2FtcGxlciBpcyBvbmx5IGltcGxlbWVudGVkIGJ5IHRoZSBuYXRpdmUgRUwwIGVuZ2luZS4gKi8KK3ZvaWQgYXNvZnRfd2hvX3N5c2NhbGwodWludDE2X3QgYXNpZCwgaW50NjRfdCBudW0pCit7CisgICAgKHZvaWQpYXNpZDsKKyAgICAodm9pZCludW07Cit9CisKIGJvb2wgbmF0aXZlX2VsMF90cnkoQ1BVU3RhdGUgKmNzKSB7IHJldHVybiBmYWxzZTsgfQogdm9pZCBuYXRpdmVfZWwwX2tpY2soQ1BVU3RhdGUgKmNzKSB7IH0KIHZvaWQgbmF0aXZlX2VsMF90bGJpX2FsbCh2b2lkKSB7IH0KZGlmZiAtLWdpdCBhL3RhcmdldC9hcm0vdGNnL25hdGl2ZS1lbDAuaCBiL3RhcmdldC9hcm0vdGNnL25hdGl2ZS1lbDAuaAotLS0gYS90YXJnZXQvYXJtL3RjZy9uYXRpdmUtZWwwLmgKKysrIGIvdGFyZ2V0L2FybS90Y2cvbmF0aXZlLWVsMC5oCkBAIC0xMiw2ICsxMiw3IEBACiAvKiBUQ0dDUFVPcHMgaG9va3MgKHNlZSBhY2NlbC90Y2cvY3B1LWV4ZWMuYykgKi8KIGJvb2wgbmF0aXZlX2VsMF90cnkoQ1BVU3RhdGUgKmNzKTsKIHZvaWQgbmF0aXZlX2VsMF9raWNrKENQVVN0YXRlICpjcyk7Cit2b2lkIGFzb2Z0X3dob19zeXNjYWxsKHVpbnQxNl90IGFzaWQsIGludDY0X3QgbnVtKTsKIAogLyogVExCIG1haW50ZW5hbmNlIGhvb2tzIChzZWUgdGxiLWluc25zLmMpOiBrZWVwIHRoZSBob3N0IG1pcnJvciBjb2hlcmVudCAqLwogdm9pZCBuYXRpdmVfZWwwX3RsYmlfYWxsKHZvaWQpOwo=' | base64 -d > native-el0-fallback.patch
+          echo '6c9830e050f67490d54312425efdda81c76dd34e5488fb8a1f8a991c744ba532  native-el0-fallback.patch' | sha256sum -c -
+          git -C qemu apply --check "$PWD/native-el0-fallback.patch"
+          git -C qemu apply "$PWD/native-el0-fallback.patch"
+          git -C qemu diff --check
+          export PKG_CONFIG_PATH="$PWD/prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          pkg-config --static --cflags --libs reims-vgpu
+          mkdir qemu-build
+          cd qemu-build
+          ../qemu/configure --target-list=aarch64-softmmu --enable-download --disable-docs --disable-werror --disable-rust --disable-gtk --disable-sdl --disable-vnc --disable-guest-agent --enable-reims-vgpu --disable-virtfs
+          ninja -j2 -k 5 qemu-system-aarch64
+          ./qemu-system-aarch64 --version
+      - name: Boot and verify FillBuffer
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd "$RUNNER_TEMP/pvg08"
+          export VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name '*lvp*.json' -print -quit)
+          test -n "$VK_DRIVER_FILES"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-pvg"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          vulkaninfo --summary > "$GITHUB_WORKSPACE/out/vulkan-summary.txt" 2>&1
+          vulkaninfo > "$GITHUB_WORKSPACE/out/vulkaninfo.txt" 2>&1 || true
+          python3 boot_probe.py --upstream "$PWD/upstream" --kernel "$PWD/kernel" --qemu "$PWD/qemu-build/qemu-system-aarch64" --mode reims --out "$GITHUB_WORKSPACE/out"
+      - name: Upload full diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pvg-09-reims
+          path: |
+            out/*.txt
+            out/*.json
+            out/*.log
+            ${{ runner.temp }}/pvg08/qemu-build/config.log
+            ${{ runner.temp }}/pvg08/qemu-build/meson-logs/meson-log.txt
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Save compiled Reims QEMU
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pvg-09-qemu-reims-linux
+          path: ${{ runner.temp }}/pvg08/qemu-build/qemu-system-aarch64
+          if-no-files-found: ignore
+          retention-days: 7
