@@ -1,11 +1,83 @@
-# PVG-05 — fixed GPU buffer write and iOS 16 ABI collection
-
-This supersedes the PVG-04 package only by addition. Apply patches 0001 and 0002 as described in README.md. Place both 0105 and 0106 in the asoft-ios XNU patches directory, in that order. 0003 is optional for a Linux host build. No full build or runtime test was performed. No proprietary Apple binary is included.
-
-New kernel mode `sweetpvg=3`: all previous ADT/VM guards remain. Requires the matching QEMU `x-asoft-pvg-probe=reims` and a cold disposable VM, never a physical phone or a restored snapshot. Requires protocol 245 exactly. Allocates 20 contiguous 16-KiB pages (320 KiB), verifies physical page continuity and representability, negotiates FIFO, runs NOP, then creates task 1 with a depth-one table and 16 writable data pages. It defines a shared buffer record and object list, sends a fixed FillBuffer blit, checks every byte of the destination page (32 bytes become 0xab; others stay 0x5a), then deletes the task. The submitted root commands are 56/57/51/67/32. The existing modes 1 and 2 remain. Mode 3 on the stub should fail readback, not pretend to render. One command in flight, bounded polling (a synchronous host MMIO write itself can still hang), no raw user commands, no freeing memory still potentially referenced by the host. The prototype is not a persistent accelerator, does not deliver IRQs to the guest, and does not implement IOSurface mapping or IOGPUFamily. IORegistry property SweetPVGStatus is only diagnostic metadata on the platform expert; no new user client or ABI is claimed.
-
-`test_blit.py`: qtest-only, no guest disk, no iOS. Run against a compatible patched QEMU binary in a fresh VM: `python3 test_blit.py /path/to/qemu-system-aarch64 --mode stub` (negative control) and then `--mode reims`. On a working backend, only the expected 32 bytes should change. Stub acknowledges commands but drops GPU work; the negative control distinguishes transport from execution. No GPU performance or physical Adreno verification follows from this probe alone. The Vulkan implementation can choose its own implementation of a blit.
-
-Wire layout transcribed from supplied reims-vgpu-asoft-android `crates/reims-vgpu-core/tests/machines_guest.rs`, functions `lay_out_task`, `lay_out_objects`, `define_payload`, `map_payload`, `object_list_payload`, `exec_payload`, and `docs/testing.md` sections 6.6, 6.10 and 6.25. The supplied QEMU stub's `hw/arm/vresearch_pvg.c` explicitly drops opcode 67. Static validation: `git apply --check` for 0106 on reconstructed post-0105 XNU source, Python syntax and struct sizes. No real command executed.
-
-`pvg-05-abi.yml`: standalone manually dispatched GitHub Actions workflow. Downloads the exact iPhone X 20H392 restore from Apple on a macOS runner, checks the SHA256 published in the supplied ASoftware installer manifest, attempts kernel kext/symbolset listing, extracts dyld cache with Blacktop ipsw, inventories graphics-related libraries and exports symbols, load commands and Objective-C metadata. Uploads only text metadata/logs (no firmware, cache or dylib). Uses current documented ipsw CLI; actual extraction not tested. The user needs to install and run this workflow in their existing public repository. macOS runner usage subject to GitHub limits. A successful report establishes the iOS-side metadata, not binary compatibility. A future donor comparison and actual ABI/reverse-engineering remain necessary. No patch application, compilation, or phone change is required for the inventory.
+name: PVG 05 - iOS 16 ABI inventory
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Collect iPhone X firmware metadata
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          OUT="$GITHUB_WORKSPACE/pvg-abi-report"
+          WORK="$RUNNER_TEMP/pvg-abi"
+          mkdir -p "$OUT" "$WORK"
+          exec > >(tee "$OUT/run.log") 2>&1
+          trap 'echo "Stopped at line $LINENO"' ERR
+          brew install blacktop/tap/ipsw
+          ipsw version | tee "$OUT/ipsw-version.txt"
+          cd "$WORK"
+          URL='https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77006/1158E502-D76D-4226-AA06-ED5E30CD1111/iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw'
+          curl --fail --location --retry 3 --output ios16.ipsw "$URL"
+          echo 'ece1194f7e233e9109c5790a8d23a4564a10a254e15ec5b09978a343265568fb  ios16.ipsw' | shasum -a 256 -c -
+          mkdir kernel cache
+          # Keep kernel and cache extraction independent so one failure still yields evidence.
+          if ipsw extract --kernel --device iPhone10,3 -o kernel ios16.ipsw; then
+            find kernel -type f -print > "$OUT/kernel-files.txt"
+            while IFS= read -r -d '' kc; do
+              name=$(basename "$kc")
+              ipsw kernel kexts "$kc" > "$OUT/$name.kexts.txt" 2>&1 || echo "kext listing failed for $name"
+              ipsw kernel symbolsets "$kc" > "$OUT/$name.symbolsets.txt" 2>&1 || echo "symbolset listing failed for $name"
+            done < <(find kernel -type f -name 'kernelcache*' -print0)
+          else
+            echo 'Kernel extraction failed; continuing with shared cache.'
+          fi
+          ipsw extract --dyld --device iPhone10,3 -o cache ios16.ipsw
+          find cache -type f -print > "$OUT/cache-files.txt"
+          DSC=$(find cache -type f -name dyld_shared_cache_arm64 -print -quit)
+          if [[ -z "$DSC" ]]; then
+            DSC=$(find cache -type f -name dyld_shared_cache_arm64e -print -quit)
+          fi
+          [[ -n "$DSC" ]] || { echo 'No primary ARM64 cache found'; exit 1; }
+          echo "$DSC" > "$OUT/selected-cache.txt"
+          ipsw dyld info --dylibs "$DSC" > "$OUT/dylibs.txt" 2>&1
+          # Derive actual paths rather than guess which private frameworks exist.
+          python3 - "$OUT/dylibs.txt" "$OUT/selected-images.txt" <<'PY'
+          import re, sys
+          from pathlib import Path
+          text = Path(sys.argv[1]).read_text(errors='replace')
+          paths = sorted(set(re.findall(r'/(?:System/Library|usr/lib)/[^\s\x1b,;\]\)]+', text)))
+          pattern = re.compile(r'(^|/)(Metal|IOKit|IOSurface|QuartzCore|OpenGLES)$|IOGPU|IOAccelerator|AGXMetal|ParavirtGPU|MetalCompiler|MetalTools|MetalKit|AppleMetalGL|MTLCompiler', re.I)
+          picked = [p for p in paths if pattern.search(p)]
+          Path(sys.argv[2]).write_text('\n'.join(picked)+'\n')
+          if not picked:
+              raise SystemExit('No relevant images parsed; inspect dylibs.txt')
+          print('Selected', len(picked), 'images')
+          PY
+          mkdir -p "$OUT/images"
+          n=0
+          failures=0
+          while IFS= read -r image; do
+            [[ -n "$image" ]] || continue
+            n=$((n+1))
+            name=$(basename "$image" | tr -c 'A-Za-z0-9._-' '_')
+            report="$OUT/images/$(printf '%03d' "$n")-$name"
+            printf '%s\n' "$image" > "$report.path.txt"
+            if ! ipsw dyld macho "$DSC" "$image" --loads --objc --symbols > "$report.metadata.txt" 2>&1; then
+              echo "Metadata failed: $image"
+              failures=$((failures+1))
+            fi
+          done < "$OUT/selected-images.txt"
+          echo "Images attempted: $n; failed: $failures" | tee "$OUT/summary.txt"
+          [[ "$n" -gt 0 && "$failures" -lt "$n" ]]
+      - name: Upload metadata only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pvg-ios16-abi-report
+          path: pvg-abi-report/
+          retention-days: 3
+          if-no-files-found: warn
