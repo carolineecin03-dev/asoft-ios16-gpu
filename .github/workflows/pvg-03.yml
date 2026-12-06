@@ -1,0 +1,302 @@
+name: PVG 03 - Linux host probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: PVG (${{ matrix.mode }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [stub, reims]
+    env:
+      MODE: ${{ matrix.mode }}
+      CARGO_TERM_COLOR: never
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git python3 python3-venv python3-pip ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev libslirp-dev libcap-ng-dev clang lld cmake llvm spirv-tools libvulkan-dev mesa-vulkan-drivers vulkan-tools libx11-dev libxext-dev libxrandr-dev libxi-dev libxcursor-dev libxfixes-dev libwayland-dev libxkbcommon-dev libdrm-dev libgbm-dev
+      - name: Build and test pinned source
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/logs"
+          exec > >(tee "$GITHUB_WORKSPACE/logs/build-${MODE}.log") 2>&1
+          cd "$RUNNER_TEMP"
+          mkdir -p pvg-ci
+          cd pvg-ci
+          ROOT="$PWD"
+          fetch_exact() {
+            git init -q "$1"
+            git -C "$1" remote add origin "$2"
+            git -C "$1" fetch --depth=1 origin "$3"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$3"
+          }
+          fetch_exact qemu https://github.com/alpersamur3/qemu-sptm.git 4f2230d2b992fe15225a2c5b4c8d8c8f6f67090c
+          cat > pvg.patch <<'PVG_PATCH'
+          --- a/include/hw/arm/virt.h
+          +++ b/include/hw/arm/virt.h
+          @@ -177,6 +177,7 @@
+               bool ras;
+               bool mte;
+               bool dtb_randomness;
+          +    unsigned asoft_pvg_probe; /* 0=off, 1=stub, 2=reims */
+               bool second_ns_uart_present;
+               OnOffAuto acpi;
+               VirtGICType gic_version;
+          --- a/hw/arm/virt.c
+          +++ b/hw/arm/virt.c
+          @@ -96,6 +96,7 @@
+           #include "hw/cxl/cxl_host.h"
+           #include "qemu/guest-random.h"
+           #include "hw/watchdog/sbsa_gwdt.h"
+          +#include "hw/arm/vresearch_pvg.h"
+           
+           static GlobalProperty arm_virt_compat_defaults[] = {
+               { TYPE_VIRTIO_IOMMU_PCI, "aw-bits", "48" },
+          @@ -2877,6 +2878,46 @@
+               }
+           }
+           
+          +/*
+          + * Experimental host-only PVG transport probe. Keep the iOS ramfb unchanged;
+          + * do not advertise an Apple Device Tree node or claim a working guest driver.
+          + * These addresses occupy the gap between virtio-mmio and the platform bus;
+          + * SPI 11/12 are unused by this source's GICv3 IRQ map.
+          + */
+          +#define ASOFT_PVG_GFX_BASE 0x0b000000ULL
+          +#define ASOFT_PVG_IOSFC_BASE 0x0b010000ULL
+          +#define ASOFT_PVG_GFX_SPI 11
+          +#define ASOFT_PVG_IOSFC_SPI 12
+          +
+          +static void create_asoft_pvg_probe(VirtMachineState *vms)
+          +{
+          +    const char *type = vms->asoft_pvg_probe == 2 ? TYPE_VRESEARCH_PVG_REIMS
+          +                                                : TYPE_VRESEARCH_PVG;
+          +    DeviceState *dev;
+          +    SysBusDevice *sbd;
+          +
+          +    if (vms->gic_version != VIRT_GIC_VERSION_3 || vms->secure) {
+          +        error_report("x-asoft-pvg-probe requires gic-version=3,secure=off");
+          +        exit(1);
+          +    }
+          +    if (!object_class_by_name(type)) {
+          +        error_report("x-asoft-pvg-probe: device '%s' unavailable; "
+          +                     "reims requires the matching ASoftware library", type);
+          +        exit(1);
+          +    }
+          +    dev = qdev_new(type);
+          +    sbd = SYS_BUS_DEVICE(dev);
+          +    qdev_set_id(dev, g_strdup("pvg-probe"), &error_fatal);
+          +    qdev_prop_set_uint32(dev, "width", 540);
+          +    qdev_prop_set_uint32(dev, "height", 960);
+          +    sysbus_realize_and_unref(sbd, &error_fatal);
+          +    sysbus_mmio_map(sbd, 0, ASOFT_PVG_GFX_BASE);
+          +    sysbus_mmio_map(sbd, 1, ASOFT_PVG_IOSFC_BASE);
+          +    sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(vms->gic, ASOFT_PVG_GFX_SPI));
+          +    sysbus_connect_irq(sbd, 1, qdev_get_gpio_in(vms->gic, ASOFT_PVG_IOSFC_SPI));
+          +    info_report("virt: experimental PVG probe (%s) mapped; no guest driver", type);
+          +}
+          +
+           static void machvirt_init(MachineState *machine)
+           {
+               VirtMachineState *vms = VIRT_MACHINE(machine);
+          @@ -3157,6 +3198,9 @@
+           
+               create_gic(vms, sysmem);
+               create_msi_controller(vms);
+          +    if (vms->asoft_pvg_probe) {
+          +        create_asoft_pvg_probe(vms);
+          +    }
+           
+               virt_post_cpus_gic_realized(vms, sysmem);
+           
+          @@ -3502,6 +3546,28 @@
+               }
+           
+               vms->virtio_transports = transports;
+          +}
+          +
+          +static char *virt_get_asoft_pvg_probe(Object *obj, Error **errp)
+          +{
+          +    unsigned mode = VIRT_MACHINE(obj)->asoft_pvg_probe;
+          +    return g_strdup(mode == 2 ? "reims" : mode == 1 ? "stub" : "off");
+          +}
+          +
+          +static void virt_set_asoft_pvg_probe(Object *obj, const char *value,
+          +                                    Error **errp)
+          +{
+          +    VirtMachineState *vms = VIRT_MACHINE(obj);
+          +
+          +    if (!strcmp(value, "off")) {
+          +        vms->asoft_pvg_probe = 0;
+          +    } else if (!strcmp(value, "stub")) {
+          +        vms->asoft_pvg_probe = 1;
+          +    } else if (!strcmp(value, "reims")) {
+          +        vms->asoft_pvg_probe = 2;
+          +    } else {
+          +        error_setg(errp, "x-asoft-pvg-probe must be off, stub or reims");
+          +    }
+           }
+           
+           static bool virt_get_dtb_randomness(Object *obj, Error **errp)
+          @@ -4318,6 +4384,12 @@
+                                                     "Set MSI settings. "
+                                                     "Valid values are auto, gicv2m, its and off");
+           
+          +    object_class_property_add_str(oc, "x-asoft-pvg-probe",
+          +                                  virt_get_asoft_pvg_probe,
+          +                                  virt_set_asoft_pvg_probe);
+          +    object_class_property_set_description(oc, "x-asoft-pvg-probe",
+          +        "Experimental host-only PVG probe: off (default), stub, reims");
+          +
+               object_class_property_add_bool(oc, "dtb-randomness",
+                                              virt_get_dtb_randomness,
+                                              virt_set_dtb_randomness);
+          @@ -4392,6 +4464,7 @@
+           
+               /* Supply kaslr-seed and rng-seed by default */
+               vms->dtb_randomness = true;
+          +    vms->asoft_pvg_probe = 0;
+           
+               vms->irqmap = a15irqmap;
+          PVG_PATCH
+          git -C qemu apply --check "$ROOT/pvg.patch"
+          git -C qemu apply "$ROOT/pvg.patch"
+          cat > test_probe.py <<'PROBE_PY'
+          #!/usr/bin/env python3
+          """Host-only test: no iOS firmware, no disks, no guest execution."""
+          import argparse, json, subprocess, re
+          from pathlib import Path
+          p=argparse.ArgumentParser(description=__doc__)
+          p.add_argument('qemu', type=Path)
+          p.add_argument('--mode', choices=['off','stub','reims'], default='stub')
+          a=p.parse_args()
+          cmd=[str(a.qemu.resolve()),'-M',f'virt,gic-version=3,x-asoft-pvg-probe={a.mode},memory-backend=m0','-object','memory-backend-memfd,id=m0,size=256M,share=on','-m','256M','-cpu','cortex-a76','-accel','tcg','-S','-nodefaults','-display','none','-serial','none','-monitor','none','-qmp','stdio']
+          requests=[{'execute':'qmp_capabilities','id':'cap'},{'execute':'human-monitor-command','arguments':{'command-line':'info mtree'},'id':'map'}]
+          if a.mode=='stub':
+              for ident,command in [('gfx','xp /1wx 0x0b00122c'),('iosfc','xp /1gx 0x0b011028')]:
+                  requests.append({'execute':'human-monitor-command','arguments':{'command-line':command},'id':ident})
+          requests.append({'execute':'quit','id':'quit'})
+          try:
+              result=subprocess.run(cmd,input=''.join(json.dumps(x)+'\n' for x in requests),text=True,capture_output=True,timeout=60)
+          except subprocess.TimeoutExpired as e:
+              raise SystemExit('FAIL: QEMU timeout; no result established') from e
+          print(result.stderr)
+          responses={}
+          for line in result.stdout.splitlines():
+              try: obj=json.loads(line)
+              except ValueError: continue
+              if 'id' in obj: responses[obj['id']]=obj
+          if result.returncode or any('return' not in responses.get(r['id'],{}) for r in requests if r['id']!='quit'):
+              print(result.stdout); raise SystemExit('FAIL: QEMU/QMP error')
+          mtree=responses['map']['return']
+          for addr,name in [('0b000000','pvg-gfx'),('0b010000','pvg-iosfc')]:
+              found=any(re.search(r'\b0*'+addr.lstrip('0')+r'-',line,re.I) and name in line for line in mtree.splitlines())
+              if found != (a.mode!='off'):
+                  print(mtree); raise SystemExit(f'FAIL: {name} mapping unexpected')
+          if a.mode=='stub':
+              for ident in ('gfx','iosfc'):
+                  value=responses[ident]['return'].strip()
+                  print(value)
+                  if not re.search(r':\s*0x0*1\s*$',value,re.I): raise SystemExit(f'FAIL: {ident} register read')
+          if a.mode=='reims' and 'GPU device, IOSurface device' not in result.stderr:
+              raise SystemExit('FAIL: no confirmation of Reims initialization')
+          print(f'PASS: {a.mode} host probe only; no iOS acceleration established')
+          PROBE_PY
+          if [[ "$MODE" == reims ]]; then
+            fetch_exact reims https://github.com/alpersamur3/reims-vgpu.git 47e0c02fbe3106bd4d4b21703b81a382401d1205
+            fetch_exact metal2vulkan https://github.com/alpersamur3/metal2vulkan.git 2746ee0b2c8acc64cf1b30baf0881b8a4ac5d9c8
+            cat > prepare_reims.py <<'PREP_PY'
+          #!/usr/bin/env python3
+          """Generate a local-source Cargo.toml; by default only write to an output file."""
+          import argparse,pathlib,re,tomllib
+          p=argparse.ArgumentParser(description=__doc__); p.add_argument('reims',type=pathlib.Path); p.add_argument('metal2vulkan',type=pathlib.Path); p.add_argument('--output',type=pathlib.Path,default=pathlib.Path('Cargo.local.toml')); a=p.parse_args()
+          source=a.reims/'Cargo.toml'; text=source.read_text(); m=a.metal2vulkan.resolve()
+          for name in ['metal2vulkan','metal2vulkan-runtime','metal2vulkan-air']:
+              d=m/'crates'/name
+              data=tomllib.loads((d/'Cargo.toml').read_text())
+              assert data['package']['name']==name, (name,d)
+              assert data['package']['version']=='0.2.0', (name,data['package']['version'])
+          for name in ['metal2vulkan-runtime','metal2vulkan']:
+              import json
+              replacement=f'{name} = {{ path = {json.dumps(str(m / "crates" / name))} }}'
+              text,n=re.subn(r'^'+re.escape(name)+r'\s*=\s*\{\s*git\s*=.*\}\s*$',lambda _:replacement,text,count=1,flags=re.M)
+              assert n==1, name
+          # Remove the stale Windows-only patch section, after checking it contains only the expected entries.
+          section="[patch.'https://github.com/steelbrain/metal2vulkan']"
+          assert text.count(section)==1
+          before,after=text.split(section,1)
+          assert not re.search(r'^\[',after,re.M), 'unexpected sections after patch; inspect manually'
+          assert set(tomllib.loads(section+after)['patch']['https://github.com/steelbrain/metal2vulkan'])=={'metal2vulkan-runtime','metal2vulkan','metal2vulkan-air'}
+          text=before.rstrip()+'\n'; data=tomllib.loads(text)
+          assert 'patch' not in data
+          assert all('path' in data['workspace']['dependencies'][n] for n in ('metal2vulkan','metal2vulkan-runtime'))
+          if a.output.resolve()==source.resolve(): raise SystemExit('Refusing to overwrite original; save a copy and back it up manually.')
+          a.output.write_text(text); print('PASS: local manifest generated, TOML valid; cargo resolution not tested:',a.output)
+          PREP_PY
+            python3 prepare_reims.py reims metal2vulkan --output Cargo.local.toml
+            cp reims/Cargo.toml reims/Cargo.toml.original
+            cp Cargo.local.toml reims/Cargo.toml
+            cd reims
+            rustup toolchain install 1.98.1 --profile minimal
+            export CARGO_TARGET_DIR="$ROOT/reims-target"
+            cargo +1.98.1 rustc --release -p reims-vgpu-c --lib --no-default-features --features vulkan,guest-arm64 --crate-type staticlib -- --print native-static-libs 2>&1 | tee "$ROOT/native-libs.log"
+            test -f "$CARGO_TARGET_DIR/release/libreims_vgpu_c.a"
+            native_libs=$(sed -n 's/^note: native-static-libs: //p' "$ROOT/native-libs.log" | tail -1)
+            test -n "$native_libs"
+            mkdir -p "$ROOT/prefix/lib/pkgconfig" "$ROOT/prefix/include"
+            cp crates/reims-vgpu-c/include/reims_vgpu.h "$ROOT/prefix/include/"
+            cp "$CARGO_TARGET_DIR/release/libreims_vgpu_c.a" "$ROOT/prefix/lib/libreims_vgpu.a"
+            cat > "$ROOT/prefix/lib/pkgconfig/reims-vgpu.pc" <<EOF
+          Name: reims-vgpu
+          Description: ASoftware PVG host backend
+          Version: 0.1.0
+          Libs: -L$ROOT/prefix/lib -lreims_vgpu
+          Libs.private: $native_libs
+          Cflags: -I$ROOT/prefix/include
+          EOF
+            export PKG_CONFIG_PATH="$ROOT/prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+            pkg-config --static --cflags --libs reims-vgpu
+            cd "$ROOT"
+            reims_flag=--enable-reims-vgpu
+          else
+            reims_flag=--disable-reims-vgpu
+          fi
+          mkdir qemu-build
+          cd qemu-build
+          # A real Git checkout lets Meson fetch the mandatory wraps.
+          ../qemu/configure --target-list=aarch64-softmmu --enable-download --disable-docs --disable-werror --disable-rust --disable-gtk --disable-sdl --disable-vnc --disable-guest-agent "$reims_flag"
+          ninja -j2 qemu-system-aarch64
+          ./qemu-system-aarch64 --version
+          python3 "$ROOT/test_probe.py" ./qemu-system-aarch64 --mode off
+          python3 "$ROOT/test_probe.py" ./qemu-system-aarch64 --mode stub
+          if [[ "$MODE" == reims ]]; then
+            # Standard GitHub runner has no physical GPU; test on Mesa's CPU Vulkan ICD.
+            export VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name '*lvp*.json' -print -quit)
+            test -n "$VK_DRIVER_FILES"
+            vulkaninfo --summary
+            python3 "$ROOT/test_probe.py" ./qemu-system-aarch64 --mode reims
+          fi
+      - name: Upload diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pvg-${{ matrix.mode }}-logs
+          path: |
+            logs/
+            ${{ runner.temp }}/pvg-ci/qemu-build/config.log
+            ${{ runner.temp }}/pvg-ci/qemu-build/meson-logs/meson-log.txt
+            ${{ runner.temp }}/pvg-ci/native-libs.log
+          if-no-files-found: warn
+          retention-days: 7
