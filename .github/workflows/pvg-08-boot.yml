@@ -1,4 +1,4 @@
-name: PVG 08.1 - stub transport diagnostic
+name: PVG 08.2 - stub transport diagnostic
 on:
   workflow_dispatch:
     inputs:
@@ -78,6 +78,10 @@ jobs:
           assert a < b and 'static int shm_open(' in s[a:b]
           p.write_text(s[:a]+'#ifdef __ANDROID__\n'+s[a:b]+'#endif /* __ANDROID__ */\n\n'+s[b:])
           PY_SHM
+          printf '%s' 'ZGlmZiAtLWdpdCBhL3RhcmdldC9hcm0vdGNnL25hdGl2ZS1lbDAuYyBiL3RhcmdldC9hcm0vdGNnL25hdGl2ZS1lbDAuYwotLS0gYS90YXJnZXQvYXJtL3RjZy9uYXRpdmUtZWwwLmMKKysrIGIvdGFyZ2V0L2FybS90Y2cvbmF0aXZlLWVsMC5jCkBAIC0zNjQ4LDYgKzM2NDgsMTMgQEAKIAogI2Vsc2UgLyogbm90IGFuIEFBcmNoNjQgTGludXggaG9zdCAqLwogCisvKiBBU09GVF9XSE8gc2FtcGxlciBpcyBvbmx5IGltcGxlbWVudGVkIGJ5IHRoZSBuYXRpdmUgRUwwIGVuZ2luZS4gKi8KK3ZvaWQgYXNvZnRfd2hvX3N5c2NhbGwodWludDE2X3QgYXNpZCwgaW50NjRfdCBudW0pCit7CisgICAgKHZvaWQpYXNpZDsKKyAgICAodm9pZCludW07Cit9CisKIGJvb2wgbmF0aXZlX2VsMF90cnkoQ1BVU3RhdGUgKmNzKSB7IHJldHVybiBmYWxzZTsgfQogdm9pZCBuYXRpdmVfZWwwX2tpY2soQ1BVU3RhdGUgKmNzKSB7IH0KIHZvaWQgbmF0aXZlX2VsMF90bGJpX2FsbCh2b2lkKSB7IH0KZGlmZiAtLWdpdCBhL3RhcmdldC9hcm0vdGNnL25hdGl2ZS1lbDAuaCBiL3RhcmdldC9hcm0vdGNnL25hdGl2ZS1lbDAuaAotLS0gYS90YXJnZXQvYXJtL3RjZy9uYXRpdmUtZWwwLmgKKysrIGIvdGFyZ2V0L2FybS90Y2cvbmF0aXZlLWVsMC5oCkBAIC0xMiw2ICsxMiw3IEBACiAvKiBUQ0dDUFVPcHMgaG9va3MgKHNlZSBhY2NlbC90Y2cvY3B1LWV4ZWMuYykgKi8KIGJvb2wgbmF0aXZlX2VsMF90cnkoQ1BVU3RhdGUgKmNzKTsKIHZvaWQgbmF0aXZlX2VsMF9raWNrKENQVVN0YXRlICpjcyk7Cit2b2lkIGFzb2Z0X3dob19zeXNjYWxsKHVpbnQxNl90IGFzaWQsIGludDY0X3QgbnVtKTsKIAogLyogVExCIG1haW50ZW5hbmNlIGhvb2tzIChzZWUgdGxiLWluc25zLmMpOiBrZWVwIHRoZSBob3N0IG1pcnJvciBjb2hlcmVudCAqLwogdm9pZCBuYXRpdmVfZWwwX3RsYmlfYWxsKHZvaWQpOwo=' | base64 -d > native-el0-fallback.patch
+          echo '6c9830e050f67490d54312425efdda81c76dd34e5488fb8a1f8a991c744ba532  native-el0-fallback.patch' | sha256sum -c -
+          git -C qemu apply --check "$PWD/native-el0-fallback.patch"
+          git -C qemu apply "$PWD/native-el0-fallback.patch"
           git -C qemu diff --check
           mkdir qemu-build
           cd qemu-build
@@ -96,7 +100,7 @@ jobs:
         if: always() && (matrix.mode == 'baseline' || inputs.build_stub)
         uses: actions/upload-artifact@v4
         with:
-          name: pvg-08-1-${{ matrix.mode }}
+          name: pvg-08-2-${{ matrix.mode }}
           path: |
             out/*.txt
             out/*.json
@@ -109,7 +113,7 @@ jobs:
         if: always() && inputs.build_stub
         uses: actions/upload-artifact@v4
         with:
-          name: pvg-08-1-qemu-stub-linux
+          name: pvg-08-2-qemu-stub-linux
           path: ${{ runner.temp }}/pvg08/qemu-build/qemu-system-aarch64
           if-no-files-found: ignore
           retention-days: 7
