@@ -1,4 +1,4 @@
-name: PVG - Ventura donor ABI inventory
+name: PVG - Ventura driver details
 on:
   workflow_dispatch:
 permissions:
@@ -6,109 +6,69 @@ permissions:
 jobs:
   donor:
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 35
     steps:
-      - name: Collect graphics donor metadata (no Apple binaries uploaded)
+      - name: Extract ARM64e metadata and kernel dependencies
         shell: bash
         run: |
           set -Eeuo pipefail
-          OUT="$GITHUB_WORKSPACE/donor-report"
-          WORK="$RUNNER_TEMP/pvg-donor"
+          OUT="$GITHUB_WORKSPACE/donor-details"
+          WORK="$RUNNER_TEMP/pvg-donor-details"
           mkdir -p "$OUT" "$WORK"
           exec > >(tee "$OUT/run.log") 2>&1
           URL='https://updates.cdn-apple.com/2023SummerFCS/fullrestores/032-69606/D3E05CDF-E105-434C-A4A1-4E3DC7668DD0/UniversalMac_13.5_22G74_Restore.ipsw'
-          printf '%s\n' "$URL" > "$OUT/source-url.txt"
           brew install blacktop/tap/ipsw
           ipsw version > "$OUT/ipsw-version.txt"
-          ipsw extract --help > "$OUT/extract-help.txt"
           cd "$WORK"
-          mkdir -p fs sys kernel cache
+          mkdir -p fs kernel kexts
           PAT='(?i)(AppleParavirtGPU[^/]*\.bundle/.*|AppleParavirtGPU[^/]*\.kext/.*|/libAppleParavirt[^/]*\.dylib)$'
-          # Read the donor filesystem by byte ranges first. No full IPSW download.
-          for part in fs sys; do
-            if ipsw extract --remote --files --ranged --ranged-dmg "$part" --device VirtualMac2,1 --pattern "$PAT" --output "$part" "$URL" > "$OUT/extract-$part.log" 2>&1; then
-              echo "$part ranged extraction returned success"
-            else
-              echo "$part ranged extraction unavailable; inspect log"
+          ipsw extract --remote --files --ranged --ranged-dmg fs --device VirtualMac2,1 --pattern "$PAT" --output fs "$URL" > "$OUT/extract-fs.log" 2>&1
+          n=0
+          failed=0
+          while IFS= read -r -d '' f; do
+            base="$OUT/$(basename "$(dirname "$(dirname "$f")")")-$(basename "$f")"
+            if [[ "$(basename "$f")" == Info.plist ]]; then
+              plutil -p "$f" > "$base.txt" 2>&1 || true
+            elif [[ "$(file -b "$f")" == *Mach-O* ]]; then
+              n=$((n+1))
+              base="$OUT/$(basename "$f")"
+              file "$f" > "$base.arch.txt"
+              if ! ipsw macho info "$f" --arch arm64e --loads --objc --symbols --fixups > "$base.arm64e.txt" 2>&1; then
+                failed=$((failed+1))
+              fi
+              otool -arch arm64e -ov "$f" > "$base.objc.txt" 2>&1 || true
+              nm -arch arm64e -um "$f" > "$base.imports.txt" 2>&1 || true
+              # Record named dependencies, rather than publishing the binaries.
+              otool -arch arm64e -L "$f" > "$base.dependencies.txt" 2>&1 || true
+              strings "$f" | grep -Ei 'compilerplugin|MetalPlugin|IOAccelerator|IOGPU|Paravirt' > "$base.relevant-strings.txt" || true
+            fi
+          done < <(find fs -type f -print0)
+          ipsw extract --remote --kernel --device VirtualMac2,1 -o kernel "$URL" > "$OUT/kernel-extract.log" 2>&1
+          KC=$(find kernel -type f -name 'kernelcache*' -print -quit)
+          [[ -n "$KC" && -f "$KC" ]]
+          ipsw kernel kexts "$KC" > "$OUT/kexts.txt" 2>&1
+          ipsw kernel kexts "$KC" --json > "$OUT/kexts.json" 2> "$OUT/kexts-json.log" || true
+          for id in com.apple.driver.AppleParavirtGPUIOGPUFamily com.apple.iokit.AppleParavirtIOSurface com.apple.iokit.IOGPUFamily; do
+            dir="$WORK/kexts/$id"
+            mkdir -p "$dir"
+            if ipsw kernel extract "$KC" "$id" -o "$dir" > "$OUT/$id.extract.log" 2>&1; then
+              idx=0
+              while IFS= read -r -d '' f; do
+                [[ "$(file -b "$f")" == *Mach-O* ]] || continue
+                idx=$((idx+1))
+                ipsw macho info "$f" --loads --symbols --fixups > "$OUT/$id.$idx.metadata.txt" 2>&1 || true
+                nm -um "$f" > "$OUT/$id.$idx.imports.txt" 2>&1 || true
+              done < <(find "$dir" -type f -print0)
+              printf '%s\n' "$idx" > "$OUT/$id.extracted-count.txt"
             fi
           done
-          # The standalone bundle can be absent if its images are in a dyld cache.
-          python3 - "$WORK" "$OUT" <<'PY'
-          import pathlib,sys,subprocess,json
-          work,out=map(pathlib.Path,sys.argv[1:]); rows=[]
-          for part in ('fs','sys'):
-              for p in sorted((work/part).rglob('*')):
-                  if not p.is_file() or p.is_symlink(): continue
-                  desc=subprocess.run(['file','-b',str(p)],capture_output=True,text=True).stdout.strip()
-                  rows.append({'path':str(p.relative_to(work)), 'size':p.stat().st_size, 'type':desc})
-          (out/'files.json').write_text(json.dumps(rows,indent=2))
-          PY
-          # Collect only text. Do not publish firmware, dylibs or kext executables.
-          mkdir -p "$OUT/binaries"
-          n=0; user_images=0; driver_images=0
-          while IFS= read -r -d '' binary; do
-            desc=$(file -b "$binary")
-            [[ "$desc" == *Mach-O* ]] || continue
-            n=$((n+1)); base="$OUT/binaries/$(printf '%03d' "$n")-$(basename "$binary")"
-            printf '%s\n' "$binary" > "$base.path.txt"
-            printf '%s\n' "$desc" > "$base.file.txt"
-            shasum -a 256 "$binary" > "$base.sha256.txt"
-            otool -arch all -l "$binary" > "$base.loads.txt" 2>&1 || true
-            nm -arch all -um "$binary" > "$base.imports.txt" 2>&1 || true
-            ipsw macho info "$binary" --loads --objc --symbols > "$base.metadata.txt" 2>&1 || true
-            case "$binary" in
-              *.bundle/*|*.dylib) user_images=$((user_images+1));;
-            esac
-            case "$(basename "$binary")" in
-              AppleParavirtGPUMetal*) driver_images=$((driver_images+1));;
-            esac
-          done < <(find fs sys -type f -print0)
-          # Kernelcache is a much smaller separate remote extraction.
-          if ipsw extract --remote --kernel --device VirtualMac2,1 -o kernel "$URL" > "$OUT/kernel-extract.log" 2>&1; then
-            while IFS= read -r -d '' kc; do
-              name=$(basename "$kc")
-              ipsw kernel kexts "$kc" > "$OUT/$name.kexts.txt" 2>&1 || true
-            done < <(find kernel -type f -name 'kernelcache*' -print0)
-          fi
-          # Cache fallback for the Metal bundle, including exact paths selected from the listing.
-          # Remote dyld extraction can download the SystemOS image; never uploads it.
-          cache_images=0; cache_failures=0; cache_drivers=0
-          if [[ "$driver_images" -eq 0 ]]; then
-            if ipsw extract --remote --dyld --device VirtualMac2,1 --dyld-arch arm64e -o cache "$URL" > "$OUT/cache-extract.log" 2>&1; then
-              DSC=$(find cache -type f -name dyld_shared_cache_arm64e -print -quit)
-              if [[ -n "$DSC" ]] && ipsw dyld info --dylibs "$DSC" > "$OUT/cache-dylibs.txt" 2>&1; then
-                python3 - "$OUT/cache-dylibs.txt" "$OUT/selected-images.txt" <<'PY'
-          import pathlib,re,sys
-          text=pathlib.Path(sys.argv[1]).read_text(errors='replace')
-          paths=sorted(set(re.findall(r'/(?:System/Library|usr/lib)/[^\s\x1b,;\]\)]+',text)))
-          pathlib.Path(sys.argv[2]).write_text('\n'.join(p for p in paths if 'paravirt' in p.lower() and ('gpu' in p.lower() or 'metal' in p.lower()))+'\n')
-          PY
-                while IFS= read -r image; do
-                  [[ -n "$image" ]] || continue
-                  cache_images=$((cache_images+1))
-                  base="$OUT/binaries/cache-$(printf '%03d' "$cache_images")-$(basename "$image")"
-                  printf '%s\n' "$image" > "$base.path.txt"
-                  if ipsw dyld macho "$DSC" "$image" --loads --objc --symbols > "$base.metadata.txt" 2>&1; then
-                    case "$(basename "$image")" in
-                      AppleParavirtGPUMetal*) cache_drivers=$((cache_drivers+1));;
-                    esac
-                  else
-                    cache_failures=$((cache_failures+1))
-                  fi
-                done < "$OUT/selected-images.txt"
-              fi
-            fi
-          fi
-          printf 'Standalone Mach-O files: %s\nStandalone user images: %s\nStandalone driver executables: %s\nCache images attempted: %s\nCache images failed: %s\nCache driver images: %s\n' "$n" "$user_images" "$driver_images" "$cache_images" "$cache_failures" "$cache_drivers" | tee "$OUT/summary.txt"
-          if [[ "$driver_images" -eq 0 && "$cache_drivers" -eq 0 ]]; then
-            echo 'No usable user-space donor metadata; logs retained.'
-            exit 1
-          fi
-      - name: Upload donor text reports even on partial failure
+          printf 'Bundle images: %s\nMetadata failures: %s\n' "$n" "$failed" | tee "$OUT/summary.txt"
+          [[ "$n" -ge 2 && "$failed" -eq 0 ]]
+      - name: Upload text reports only
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pvg-ventura-donor-report
-          path: donor-report/
+          name: pvg-ventura-details
+          path: donor-details/
           retention-days: 3
-          if-no-files-found: warn
+          if-no-files-found: error
