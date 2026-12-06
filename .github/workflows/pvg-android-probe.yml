@@ -1,4 +1,4 @@
-name: PVG - Android ARM64 hardware probe
+name: PVG - Android ARM64 hardware probe (SDK fix)
 on:
   workflow_dispatch:
 permissions:
@@ -15,10 +15,64 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          exec > >(tee "$GITHUB_WORKSPACE/out/sdk-setup.log") 2>&1
           sudo apt-get update
           sudo apt-get install -y build-essential git python3 python3-venv ninja-build pkg-config clang lld cmake llvm spirv-tools meson zip unzip curl ca-certificates libglib2.0-dev
-          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}"
-          sdkmanager --sdk_root="$SDK" 'ndk;29.0.13846066' 'platforms;android-35' 'build-tools;35.0.0'
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$RUNNER_TEMP/android-sdk}}"
+          if [[ ! -d "$SDK" || ! -w "$SDK" ]]; then SDK="$RUNNER_TEMP/android-sdk"; fi
+          mkdir -p "$SDK/cmdline-tools"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          export ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK"
+          manager="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$SDK/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          fi
+          if [[ ! -x "$manager" ]]; then
+            tmp=$(mktemp -d "$RUNNER_TEMP/pvg-sdk.XXXXXX")
+            curl -fL --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$tmp/tools.zip"
+            echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $tmp/tools.zip" | sha256sum -c -
+            unzip -q "$tmp/tools.zip" -d "$tmp"
+            mkdir -p "$SDK/cmdline-tools/pvg-pinned"
+            cp -a "$tmp/cmdline-tools/." "$SDK/cmdline-tools/pvg-pinned/"
+            manager="$SDK/cmdline-tools/pvg-pinned/bin/sdkmanager"
+            rm -rf "$tmp"
+          fi
+          test -x "$manager"
+          if ! command -v javac >/dev/null; then sudo apt-get install -y openjdk-17-jdk-headless; fi
+          command -v java
+          java -version
+          "$manager" --sdk_root="$SDK" --version
+          echo "$(dirname "$manager")" >> "$GITHUB_PATH"
+          # The runner is noninteractive; preserve sdkmanager's exit status,
+          # not the SIGPIPE from yes when sdkmanager closes stdin.
+          set +o pipefail
+          yes | "$manager" --sdk_root="$SDK" --licenses
+          set -o pipefail
+          "$manager" --sdk_root="$SDK" 'platforms;android-35' 'build-tools;35.0.0'
+          ndk="$SDK/ndk/29.0.13846066"
+          if [[ ! -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" ]]; then
+            if ! "$manager" --sdk_root="$SDK" --channel=3 'ndk;29.0.13846066'; then
+              echo 'NDK package unavailable through sdkmanager; trying pinned Google archive.'
+            fi
+          fi
+          if [[ ! -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" ]]; then
+            tmp=$(mktemp -d "$RUNNER_TEMP/pvg-ndk.XXXXXX")
+            curl -fL --retry 3 https://dl.google.com/android/repository/android-ndk-r29-beta3-linux.zip -o "$tmp/ndk.zip"
+            echo "277ccc0f9c56b05dd88e0af39446cd9402b13b0c  $tmp/ndk.zip" | sha1sum -c -
+            unzip -q "$tmp/ndk.zip" -d "$tmp"
+            test -f "$tmp/android-ndk-r29-beta3/source.properties"
+            mkdir -p "$SDK/ndk"
+            if [[ -e "$ndk" ]]; then mv "$ndk" "$tmp/incomplete-ndk"; fi
+            mv "$tmp/android-ndk-r29-beta3" "$ndk"
+            rm -rf "$tmp"
+          fi
+          test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
+          test -f "$SDK/platforms/android-35/android.jar"
+          test -x "$SDK/build-tools/35.0.0/aapt2"
+          "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" --version
+          echo 'PASS: SDK, NDK and Android 35 build tools ready'
       - name: Prepare pinned source and probe files
         shell: bash
         run: |
