@@ -1,0 +1,73 @@
+name: PVG 10 - iOS 16 notification and resource ABI
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Collect targeted GPU call diagnostics
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          OUT="$GITHUB_WORKSPACE/pvg-abi-report"
+          WORK="$RUNNER_TEMP/pvg-abi"
+          mkdir -p "$OUT" "$WORK"
+          exec > >(tee "$OUT/run.log") 2>&1
+          trap 'echo "Stopped at line $LINENO"' ERR
+          brew install blacktop/tap/ipsw
+          ipsw version | tee "$OUT/ipsw-version.txt"
+          cd "$WORK"
+          URL='https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77006/1158E502-D76D-4226-AA06-ED5E30CD1111/iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw'
+          curl --fail --location --retry 3 --output ios16.ipsw "$URL"
+          echo 'ece1194f7e233e9109c5790a8d23a4564a10a254e15ec5b09978a343265568fb  ios16.ipsw' | shasum -a 256 -c -
+          mkdir cache
+          ipsw extract --dyld --device iPhone10,3 -o cache ios16.ipsw
+          find cache -type f -print > "$OUT/cache-files.txt"
+          DSC=$(find cache -type f -name dyld_shared_cache_arm64 -print -quit)
+          if [[ -z "$DSC" ]]; then
+            DSC=$(find cache -type f -name dyld_shared_cache_arm64e -print -quit)
+          fi
+          [[ -n "$DSC" ]] || { echo 'No primary ARM64 cache found'; exit 1; }
+          echo "$DSC" > "$OUT/selected-cache.txt"
+          # Addresses are from the verified 20H392 iPhone10,3 report.
+          mkdir -p "$OUT/disass"
+          ipsw dyld disass --help > "$OUT/disass-help.txt"
+          cat > "$OUT/targets.tsv" <<'TARGETS'
+          IOGPUNotificationQueueCreate	0x1ece1dd24	112	_IOGPUNotificationQueueCreate
+          IOGPUNotificationQueueGetID	0x1ece1e550	16	_IOGPUNotificationQueueGetID
+          IOGPUNotificationQueueSetDispatchQueue	0x1ece1d910	81	_IOGPUNotificationQueueSetDispatchQueue
+          IOGPUNotificationQueueDispatchAvailableCompletionNotifications	0x1ece24b98	47	_IOGPUNotificationQueueDispatchAvailableCompletionNotifications
+          IOGPUNotificationQueueWillSubmit	0x1ece197cc	20	_IOGPUNotificationQueueWillSubmit
+          IOGPUNotificationQueueDidSubmit	0x1ece24cd4	19	_IOGPUNotificationQueueDidSubmit
+          ioGPUNotificationQueueFinalize	0x1ece1d2dc	56	_ioGPUNotificationQueueFinalize
+          ioGPUCommandQueueFinalize	0x1ece1ccf8	63	_ioGPUCommandQueueFinalize
+          ioGPUCommandQueueFinalize_block_invoke	0x1ece29cd0	10	___ioGPUCommandQueueFinalize_block_invoke
+          ioGPUCommandQueueFinalize_block_invoke_2	0x1ece1dbf4	12	___ioGPUCommandQueueFinalize_block_invoke_2
+          ioGPUResourceFinalize	0x1ece1a0d0	48	_ioGPUResourceFinalize
+          ioGPUDeviceFinalize	0x1ece29810	60	_ioGPUDeviceFinalize
+          IOGPUMetalDeviceShmem_dealloc	0x1ece15664	26	-[IOGPUMetalDeviceShmem dealloc]
+          IOGPUMetalCommandQueue_dealloc	0x1ece1c1f0	24	-[IOGPUMetalCommandQueue dealloc]
+          TARGETS
+          failed=0
+          total=0
+          while IFS=$'\t' read -r name address count symbol; do
+            total=$((total+1))
+            echo "Disassembling $symbol at $address ($count instructions)"
+            if ! ipsw dyld disass "$DSC" --vaddr "$address" --count "$count" > "$OUT/disass/$name.txt" 2>&1; then
+              failed=$((failed+1))
+              echo "Failed: $symbol"
+            fi
+          done < "$OUT/targets.tsv"
+          printf 'Total: %s; failed: %s\n' "$total" "$failed" | tee "$OUT/summary.txt"
+          [[ "$failed" -eq 0 ]]
+      - name: Upload targeted diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pvg-10-queue-abi-report
+          path: pvg-abi-report/
+          retention-days: 7
+          if-no-files-found: warn
