@@ -1,0 +1,77 @@
+name: PVG 06 - iOS 16 GPU call ABI
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Collect targeted GPU call diagnostics
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          OUT="$GITHUB_WORKSPACE/pvg-abi-report"
+          WORK="$RUNNER_TEMP/pvg-abi"
+          mkdir -p "$OUT" "$WORK"
+          exec > >(tee "$OUT/run.log") 2>&1
+          trap 'echo "Stopped at line $LINENO"' ERR
+          brew install blacktop/tap/ipsw
+          ipsw version | tee "$OUT/ipsw-version.txt"
+          cd "$WORK"
+          URL='https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77006/1158E502-D76D-4226-AA06-ED5E30CD1111/iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw'
+          curl --fail --location --retry 3 --output ios16.ipsw "$URL"
+          echo 'ece1194f7e233e9109c5790a8d23a4564a10a254e15ec5b09978a343265568fb  ios16.ipsw' | shasum -a 256 -c -
+          mkdir cache
+          ipsw extract --dyld --device iPhone10,3 -o cache ios16.ipsw
+          find cache -type f -print > "$OUT/cache-files.txt"
+          DSC=$(find cache -type f -name dyld_shared_cache_arm64 -print -quit)
+          if [[ -z "$DSC" ]]; then
+            DSC=$(find cache -type f -name dyld_shared_cache_arm64e -print -quit)
+          fi
+          [[ -n "$DSC" ]] || { echo 'No primary ARM64 cache found'; exit 1; }
+          echo "$DSC" > "$OUT/selected-cache.txt"
+          # Addresses are from the verified 20H392 iPhone10,3 report.
+          mkdir -p "$OUT/disass"
+          ipsw dyld disass --help > "$OUT/disass-help.txt"
+          cat > "$OUT/targets.tsv" <<'TARGETS'
+          MTLCreateSystemDefaultDevice	0x181a37760	51	_MTLCreateSystemDefaultDevice
+          MTLCreateSystemDefaultDevice_block_invoke	0x181a37050	31	___MTLCreateSystemDefaultDevice_block_invoke
+          getMetalPluginClassForService	0x181a3c7c8	76	_getMetalPluginClassForService
+          MTLRegisterDevices	0x181b144c8	60	_MTLRegisterDevices
+          IOGPUMetalDevice_registerService	0x1ece22eb8	86	+[IOGPUMetalDevice registerService:]
+          IOGPUMetalDevice_registerDevices	0x1ece2380c	3	+[IOGPUMetalDevice registerDevices]
+          IOGPUMetalDevice_initWithAcceleratorPort	0x1ece23348	2	-[IOGPUMetalDevice initWithAcceleratorPort:]
+          IOGPUMetalDevice_initWithAcceleratorPort_options	0x1ece185dc	300	-[IOGPUMetalDevice initWithAcceleratorPort:options:]
+          IOGPUDeviceCreate	0x1ece29130	3	_IOGPUDeviceCreate
+          IOGPUDeviceCreateWithAPIProperty	0x1ece1ce38	199	_IOGPUDeviceCreateWithAPIProperty
+          IOGPUDeviceGetConfig	0x1ece29184	37	_IOGPUDeviceGetConfig
+          IOGPUDeviceGetConfig64	0x1ece1a98c	38	_IOGPUDeviceGetConfig64
+          IOGPUDeviceCreateDeviceShmem	0x1ece1d7b4	87	_IOGPUDeviceCreateDeviceShmem
+          IOGPUDeviceDestroyDeviceShmem	0x1ece1d490	64	_IOGPUDeviceDestroyDeviceShmem
+          IOGPUCommandQueueCreateWithQoS	0x1ece1bec4	150	_IOGPUCommandQueueCreateWithQoS
+          IOGPUCommandQueueSubmitCommandBuffers	0x1ece19118	67	_IOGPUCommandQueueSubmitCommandBuffers
+          IOGPUResourceCreate	0x1ece1959c	140	_IOGPUResourceCreate
+          IOGPUResourceCreateIOSurface	0x1ece29f6c	46	_IOGPUResourceCreateIOSurface
+          TARGETS
+          failed=0
+          total=0
+          while IFS=$'\t' read -r name address count symbol; do
+            total=$((total+1))
+            echo "Disassembling $symbol at $address ($count instructions)"
+            if ! ipsw dyld disass "$DSC" --vaddr "$address" --count "$count" > "$OUT/disass/$name.txt" 2>&1; then
+              failed=$((failed+1))
+              echo "Failed: $symbol"
+            fi
+          done < "$OUT/targets.tsv"
+          printf 'Total: %s; failed: %s\n' "$total" "$failed" | tee "$OUT/summary.txt"
+          [[ "$failed" -lt "$total" ]]
+      - name: Upload targeted diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pvg-ios16-call-abi-report
+          path: pvg-abi-report/
+          retention-days: 3
+          if-no-files-found: warn
