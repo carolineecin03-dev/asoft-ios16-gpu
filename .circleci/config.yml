@@ -25,7 +25,7 @@ jobs:
             rm -f shader.metallib
             echo 'Offline compiler unavailable or failed; use actual iOS compiler at runtime.' >> out/metal-compiler.log
           fi
-          python3 - <<'PY_SHADER'
+          python3 - \<<'PY_SHADER'
           from pathlib import Path
           p=Path('shader.metallib'); b=p.read_bytes() if p.exists() else b''
           Path('shader_blob.h').write_text('static const unsigned char pvg_shader_bytes[]={'+(','.join(map(str,b)) or '0')+'};\nstatic const size_t pvg_shader_size='+str(len(b))+';\n')
