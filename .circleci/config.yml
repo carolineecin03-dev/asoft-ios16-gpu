@@ -1,115 +1,156 @@
 version: 2.1
+parameters:
+  export_cache:
+    type: boolean
+    default: false
 jobs:
-  extract-dyld:
+  extract-cache:
     macos:
       xcode: 16.4.0
     resource_class: m4pro.medium
+    environment:
+      EXPORT_CACHE: "<< pipeline.parameters.export_cache >>"
     steps:
-    - run:
-        name: Fetch verified firmware and locate ARM64 dyld by manifest
-        no_output_timeout: 20m
-        command: |
-          set -euo pipefail
-          work=$(mktemp -d)
-          out="$PWD/out"
-          mkdir -p "$out"
-          cd "$work"
-          cleanup() {
-            cd /
-            for plist in "$work"/attach-*.plist; do
-              [ -s "$plist" ] || continue
-              dev=$(python3 -c 'import plistlib,sys; p=plistlib.load(open(sys.argv[1],"rb")); print(next((x["dev-entry"] for x in p["system-entities"] if "dev-entry" in x), ""))' "$plist" 2>/dev/null || true)
-              if [ -n "$dev" ]; then hdiutil detach "$dev" || { echo "WARNING: still mounted $dev; leaving $work"; return; }; fi
-            done
-            rm -rf "$work"
-          }
-          trap cleanup EXIT
-          curl -fL --retry 3 --connect-timeout 30 'https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77006/1158E502-D76D-4226-AA06-ED5E30CD1111/iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw' -o ios16.ipsw
-          echo 'ece1194f7e233e9109c5790a8d23a4564a10a254e15ec5b09978a343265568fb  ios16.ipsw' | shasum -a 256 -c -
-          python3 - \<<'PY_MANIFEST' | tee "$out/firmware.txt"
-          import zipfile, plistlib, shutil, pathlib
-          with zipfile.ZipFile('ios16.ipsw') as z:
-              p=plistlib.loads(z.read('BuildManifest.plist'))
-              assert p['ProductBuildVersion']=='20H392' and p['ProductVersion']=='16.7.16'
-              print(p['ProductVersion'],p['ProductBuildVersion'])
-              ids=[i for i in p['BuildIdentities'] if i.get('Info',{}).get('DeviceClass','').lower()=='d22ap']
-              assert ids, 'No d22ap identity'
-              roles={'OS':'os','Cryptex1,SystemOS':'sys','Cryptex1,AppOS':'app'}
-              i=max(ids,key=lambda x:sum(k in x['Manifest'] for k in roles))
-              for key,name in roles.items():
-                  if key not in i['Manifest']:
-                      print('MISSING',key); continue
-                  path=i['Manifest'][key]['Info']['Path']
-                  print(key,path,z.getinfo(path).file_size)
-                  with z.open(path) as src,open(name+'.dmg','wb') as dst:
-                      shutil.copyfileobj(src,dst,8*1024*1024)
-              assert pathlib.Path('os.dmg').is_file()
-          PY_MANIFEST
-          rm ios16.ipsw
-          # Mount only as needed; some cryptexes are raw APFS rather than UDIF.
-          for role in os sys app; do
-            [ -f "$role.dmg" ] || continue
-            if ! hdiutil attach -readonly -nobrowse -noautoopen -plist "$role.dmg" > "attach-$role.plist"; then
-              hdiutil attach -readonly -nobrowse -noautoopen -imagekey diskimage-class=CRawDiskImage -plist "$role.dmg" > "attach-$role.plist" || { echo "MOUNT FAILED: $role"; continue; }
+      - run:
+          name: Locate iOS 16 ARM64 shared cache and inspect mappings
+          no_output_timeout: 20m
+          command: |
+            set -euo pipefail
+            work=$(mktemp -d)
+            out="$PWD/out"
+            mkdir -p "$out"
+            cd "$work"
+            cleanup() {
+              cd /
+              for plist in "$work"/attach-*.plist; do
+                [ -s "$plist" ] || continue
+                dev=$(python3 -c 'import plistlib,sys; p=plistlib.load(open(sys.argv[1],"rb")); print(next((x["dev-entry"] for x in p["system-entities"] if "dev-entry" in x), ""))' "$plist" 2>/dev/null || true)
+                if [ -n "$dev" ]; then hdiutil detach "$dev" || { echo "WARNING: still mounted $dev; leaving $work"; return; }; fi
+              done
+              rm -rf "$work"
+            }
+            trap cleanup EXIT
+            curl -fL --retry 3 --connect-timeout 30 'https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77006/1158E502-D76D-4226-AA06-ED5E30CD1111/iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw' -o ios16.ipsw
+            echo 'ece1194f7e233e9109c5790a8d23a4564a10a254e15ec5b09978a343265568fb  ios16.ipsw' | shasum -a 256 -c -
+            python3 - \<<'PY_MANIFEST' | tee "$out/firmware.txt"
+            import zipfile, plistlib, shutil, pathlib
+            with zipfile.ZipFile('ios16.ipsw') as z:
+                p=plistlib.loads(z.read('BuildManifest.plist'))
+                assert p['ProductBuildVersion']=='20H392' and p['ProductVersion']=='16.7.16'
+                print(p['ProductVersion'],p['ProductBuildVersion'])
+                ids=[i for i in p['BuildIdentities'] if i.get('Info',{}).get('DeviceClass','').lower()=='d22ap']
+                assert ids, 'No d22ap identity'
+                roles={'OS':'os','Cryptex1,SystemOS':'sys'}
+                i=max(ids,key=lambda x:sum(k in x['Manifest'] for k in roles))
+                for key,name in roles.items():
+                    if key not in i['Manifest']:
+                        print('MISSING',key); continue
+                    path=i['Manifest'][key]['Info']['Path']
+                    print(key,path,z.getinfo(path).file_size)
+                    with z.open(path) as src,open(name+'.dmg','wb') as dst:
+                        shutil.copyfileobj(src,dst,8*1024*1024)
+                assert pathlib.Path('os.dmg').is_file()
+            PY_MANIFEST
+            rm ios16.ipsw
+            mkdir -p "$out/report" "$out/cache" "$out/parts"
+            # Read only firmware volumes. Never follow firmware absolute symlinks to host files.
+            for role in sys os; do
+              [ -f "$role.dmg" ] || continue
+              if ! hdiutil attach -readonly -nobrowse -noautoopen -plist "$role.dmg" > "attach-$role.plist"; then
+                hdiutil attach -readonly -nobrowse -noautoopen -imagekey diskimage-class=CRawDiskImage -plist "$role.dmg" > "attach-$role.plist" || { echo "MOUNT FAILED: $role"; continue; }
+              fi
+              python3 - "$role" "$out" \<<'PY_CACHE'
+            import pathlib, plistlib, sys, shutil, struct, hashlib, json, re
+            role,out=sys.argv[1],pathlib.Path(sys.argv[2])
+            name='dyld_shared_cache_arm64'
+            plist=plistlib.load(open('attach-'+role+'.plist','rb'))
+            def parse(path):
+                size=path.stat().st_size
+                with path.open('rb') as f:
+                    h=f.read(512)
+                    if len(h)<32 or h[:16].rstrip(b'\0').split()!=[b'dyld_v1',b'arm64']:
+                        raise ValueError(f'not ARM64 cache: {path.name} {h[:16]!r}')
+                    off,count=struct.unpack_from('<II',h,16)
+                    if not (32<=off<=1048576 and 0<count<=1024 and off+32*count<=size):
+                        raise ValueError(f'invalid mapping table {path.name}')
+                    f.seek(off); rows=[]
+                    for _ in range(count):
+                        a,n,o,mx,pr=struct.unpack('<QQQII',f.read(32))
+                        if not n or o+n>size or mx>7 or pr>7 or pr&~mx: raise ValueError(f'invalid mapping {path.name}')
+                        rows.append(dict(address=hex(a),size=n,file_offset=o,max_prot=mx,init_prot=pr))
+                    meta=dict(name=path.name,size=size,magic=h[:16].decode('ascii').strip('\0 '),mapping_offset=off,mapping_count=count,uuid=h[88:104].hex(),mappings=rows)
+                    if off>=248:
+                        start,span,maxslide=struct.unpack_from('<QQQ',h,224)
+                        meta.update(shared_region_start=hex(start),shared_region_size=span,max_slide=maxslide)
+                    if off>=320:
+                        so,sc=struct.unpack_from('<II',h,312)
+                        if sc>1024 or so+56*sc>size: raise ValueError('invalid slide mapping table')
+                        slide=[]
+                        for j in range(sc):
+                            f.seek(so+56*j); a,n,o,si,ss,flags,mx,pr=struct.unpack('<QQQQQQII',f.read(56))
+                            if o+n>size or si+ss>size: raise ValueError('invalid slide mapping range')
+                            version=None
+                            if ss>=4:
+                                f.seek(si); version=struct.unpack('<I',f.read(4))[0]
+                            slide.append(dict(address=hex(a),size=n,file_offset=o,slide_info_offset=si,slide_info_size=ss,slide_version=version,flags=hex(flags),max_prot=mx,init_prot=pr))
+                        meta['slide_mappings']=slide
+                    if off>=400:
+                        so,sc=struct.unpack_from('<II',h,392)
+                        if sc>1024 or so+24*sc>size: raise ValueError('invalid subcache table')
+                        meta.update(subcache_offset=so,subcache_count=sc)
+                    return meta
+            for e in plist['system-entities']:
+                print('ENTITY',e)
+                if 'mount-point' not in e: continue
+                root=pathlib.Path(e['mount-point']).resolve()
+                dirs=[root/'System/Library/Caches/com.apple.dyld',root/'root/System/Library/Caches/com.apple.dyld',root/'System/Cryptexes/OS/System/Library/Caches/com.apple.dyld',root/'private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld']
+                for d in dirs:
+                    if not d.is_dir() or not d.resolve().is_relative_to(root): continue
+                    print('CACHE DIR',d, [p.name for p in d.glob('dyld_shared_cache*')])
+                    main=d/name
+                    if main.is_symlink() or not main.is_file(): continue
+                    files=[main]+sorted(p for p in d.glob(name+'.*') if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(root) and not p.name.endswith(('.symbols','.map')))
+                    report=[]
+                    for p in files:
+                        r=parse(p)
+                        print('CACHE',p.name,r['size'],r['mapping_count'])
+                        report.append(r)
+                        # copy only when requested; report can be produced without exporting firmware
+                        if __import__('os').environ.get('EXPORT_CACHE','').lower() in ('1','true'):
+                            dest=out/'cache'/p.name
+                            sha=hashlib.sha256()
+                            with p.open('rb') as src,dest.open('wb') as dst:
+                                while chunk:=src.read(8*1024*1024): sha.update(chunk); dst.write(chunk)
+                            r['sha256']=sha.hexdigest()
+                    if report[0].get('subcache_count',len(report)-1)!=len(report)-1:
+                        raise ValueError('subcache count differs from discovered files; inspect cache names')
+                    (out/'report/cache-layout.json').write_text(json.dumps({'role':role,'files':report},indent=2)+'\n')
+                    print('FOUND ARM64 CACHE SET',len(report),'files')
+                    sys.exit(0)
+            PY_CACHE
+              [ ! -f "$out/report/cache-layout.json" ] || break
+            done | tee "$out/report/mount-diagnostics.txt"
+            [ -f "$out/report/cache-layout.json" ] || { echo 'FAIL: ARM64 cache not found; send mount-diagnostics.txt'; exit 1; }
+            cp "$out/firmware.txt" "$out/report/"
+            # Keep each artifact below CircleCI's 3 GB individual file limit.
+            if [ "${EXPORT_CACHE:-false}" = true ] || [ "${EXPORT_CACHE:-0}" = 1 ]; then
+              mkdir -p "$out/parts"
+              (cd "$out/cache"; shasum -a 256 dyld_shared_cache_arm64* > SHA256SUMS; cp SHA256SUMS "$out/report/cache-SHA256SUMS"; tar -cf - SHA256SUMS dyld_shared_cache_arm64* | gzip -1 | split -b 900m - "$out/parts/cache.tar.gz.part-")
+              (cd "$out/parts"; shasum -a 256 cache.tar.gz.part-* > PARTS-SHA256SUMS)
+              rm -rf "$out/cache"
             fi
-            python3 - "$role" "$out" \<<'PY_SEARCH'
-          import pathlib, plistlib, sys, shutil, os, struct
-          role,out=sys.argv[1],pathlib.Path(sys.argv[2])
-          p=plistlib.load(open('attach-'+role+'.plist','rb'))
-          for e in p['system-entities']:
-              print('ENTITY',e)
-              if 'mount-point' not in e: continue
-              root=pathlib.Path(e['mount-point'])
-              print('ROOT',root, sorted(x.name for x in root.iterdir()))
-              paths=[root/'usr/lib/dyld',root/'root/usr/lib/dyld',root/'System/Cryptexes/OS/usr/lib/dyld',root/'private/preboot/Cryptexes/OS/usr/lib/dyld']
-              for d in [root/'usr/lib', root/'root/usr/lib']:
-                  if d.is_dir(): print('LIB',d, [x.name for x in d.glob('*dyld*')])
-              for f in paths:
-                  if f.is_symlink(): print('SYMLINK',f,os.readlink(f)); continue
-                  if not f.is_file(): continue
-                  if not f.resolve().is_relative_to(root.resolve()): print('OUTSIDE MOUNT',f); continue
-                  with f.open('rb') as s: h=s.read(32)
-                  if len(h)<32: continue
-                  magic,cpu,sub,typ=struct.unpack('<4I',h[:16])
-                  # Never accept a host binary through an absolute firmware symlink.
-                  if magic==0xfeedfacf and cpu==0x100000c and typ==7 and sub&0xffffff in (0,1):
-                      shutil.copyfile(f,out/'dyld.original'); print('EXTRACTED ARM64',f); break
-                  if h[:4] in (b'\xca\xfe\xba\xbe',b'\xca\xfe\xba\xbf'):
-                      shutil.copyfile(f,out/'dyld.original'); print('EXTRACTED FAT',f); break
-                  print('REJECT',f,h[:16].hex())
-              if (out/'dyld.original').exists(): break
-          PY_SEARCH
-            [ ! -f "$out/dyld.original" ] || break
-          done | tee "$out/mount-diagnostics.txt"
-          [ -f "$out/dyld.original" ] || { echo 'FAIL: dyld ARM64 not found; inspect mount-diagnostics.txt'; exit 1; }
-          file "$out/dyld.original" | tee "$out/dyld-file.txt"
-          xcrun lipo -archs "$out/dyld.original" | tee "$out/architectures.txt"
-          # Accept ARM64 only; never relabel an ARM64e binary.
-          if ! grep -qw arm64 "$out/architectures.txt"; then echo 'FAIL: no arm64 slice'; exit 1; fi
-          if [ "$(cat "$out/architectures.txt")" = arm64 ]; then
-            mv "$out/dyld.original" "$out/dyld"
-          else
-            xcrun lipo "$out/dyld.original" -thin arm64 -output "$out/dyld"
-            rm "$out/dyld.original"
-          fi
-          python3 -c 'import struct,sys; h=struct.unpack("<8I",open(sys.argv[1],"rb").read(32)); print("Mach-O header",[hex(x) for x in h]); assert h[0]==0xfeedfacf and h[1]==0x100000c and (h[2]&0xffffff) in (0,1) and h[3]==7, "not an ARM64 MH_DYLINKER"' "$out/dyld" | tee "$out/header.txt"
-          xcrun otool -hv -l "$out/dyld" > "$out/dyld-load-commands.txt"
-          xcrun otool -L "$out/dyld" > "$out/dyld-dependencies.txt"
-          printf '%s\n' '#include <unistd.h>' 'int main(void) { static const char msg[] = "ID16: original dyld + libSystem reached main\n"; return (getpid()>0 && write(1,msg,sizeof(msg)-1)==sizeof(msg)-1)?0:1; }' > hello.c
-          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -Os hello.c -o "$out/hello.macho"
-          xcrun otool -hv -l "$out/hello.macho" > "$out/hello-load-commands.txt"
-          xcrun otool -L "$out/hello.macho" > "$out/hello-dependencies.txt"
-          cd "$out"
-          shasum -a 256 dyld hello.macho > SHA256SUMS
-          zip -9 idroid16-dyld-v07.zip mount-diagnostics.txt dyld hello.macho SHA256SUMS firmware.txt header.txt architectures.txt dyld-file.txt dyld-load-commands.txt dyld-dependencies.txt hello-load-commands.txt hello-dependencies.txt
-          echo 'EXTRACTION PASS (not an execution test)'
-    - store_artifacts:
-        path: out/idroid16-dyld-v07.zip
-        destination: idroid16-dyld-v07.zip
-    - store_artifacts:
-        path: out
-        destination: diagnostics
+            (cd "$out/report"; zip -q "$out/idroid16-cache-report.zip" ./*)
+            echo 'CACHE EXTRACTION/METADATA PASS; not a runtime test'
+      - store_artifacts:
+          path: out/idroid16-cache-report.zip
+          destination: idroid16-cache-report.zip
+      - store_artifacts:
+          path: out/report
+          destination: diagnostics
+      - store_artifacts:
+          path: out/parts
+          destination: cache-parts
 workflows:
-  idroid16-original-dyld:
+  idroid16-cache-v13:
     jobs:
-    - extract-dyld
+      - extract-cache
