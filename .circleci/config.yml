@@ -2,7 +2,7 @@ version: 2.1
 parameters:
   export_cache:
     type: boolean
-    default: false
+    default: true
 jobs:
   extract-cache:
     macos:
@@ -92,6 +92,9 @@ jobs:
                             version=None
                             if ss>=4:
                                 f.seek(si); version=struct.unpack('<I',f.read(4))[0]
+                            if version==2 and ss>=40:
+                                f.seek(si); _,pg,ps,pc,es,ec,mask,add=struct.unpack('<IIIIIIQQ',f.read(40))
+                                print('SLIDE V2',path.name,'page_size',pg,'starts',pc,'extras',ec,'mask',hex(mask),'value_add',hex(add))
                             slide.append(dict(address=hex(a),size=n,file_offset=o,slide_info_offset=si,slide_info_size=ss,slide_version=version,flags=hex(flags),max_prot=mx,init_prot=pr))
                         meta['slide_mappings']=slide
                     if off>=400:
@@ -151,6 +154,6 @@ jobs:
           path: out/parts
           destination: cache-parts
 workflows:
-  idroid16-cache-v13:
+  idroid16-cache-v14:
     jobs:
       - extract-cache
