@@ -31,14 +31,14 @@ jobs:
             "$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -fno-objc-arc -Wall -Wextra -bundle PVGLabDevice.m -framework Foundation -framework Metal -framework CoreFoundation -o native/SweetPVGLab.bundle/SweetPVGLab
             codesign --force --sign - native/SweetPVGLab.bundle
             codesign --verify --strict native/SweetPVGLab.bundle
-            python3 - <<'PY_BUNDLE'
+            python3 - \<<'PY_BUNDLE'
             import hashlib,pathlib,plistlib
             root=pathlib.Path('native')
             names=['SweetPVGLab.bundle/SweetPVGLab','SweetPVGLab.bundle/Info.plist','SweetPVGLab.bundle/_CodeSignature/CodeResources']
             (root/'bundle-hashes.plist').write_bytes(plistlib.dumps({n:hashlib.sha256((root/n).read_bytes()).hexdigest() for n in names}))
             PY_BUNDLE
 
-            python3 - <<'PY_PACK_NATIVE'
+            python3 - \<<'PY_PACK_NATIVE'
             from pathlib import Path
             import zipfile,hashlib
             root=Path('native')
