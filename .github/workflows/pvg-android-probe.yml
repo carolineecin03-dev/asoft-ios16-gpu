@@ -1,4 +1,4 @@
-name: PVG V6.1 - iOS 16 KGSL compatibility and Metal discovery
+name: PVG V6.1 - iOS 16 Metal discovery (permanent signing)
 on:
   workflow_dispatch:
     inputs:
@@ -32,6 +32,21 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Require permanent signing key and pinned certificate
+        shell: bash
+        env:
+          PVG_KEYSTORE_B64: ${{ secrets.PVG_KEYSTORE_B64 }}
+          PVG_KEYSTORE_PASSWORD: ${{ secrets.PVG_KEYSTORE_PASSWORD }}
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          test -n "$PVG_KEYSTORE_B64" && test -n "$PVG_KEYSTORE_PASSWORD" || { echo '::error::Configure both PVG signing secrets. No temporary key is allowed.'; exit 1; }
+          key=$(mktemp "$RUNNER_TEMP/pvg-key.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$PVG_KEYSTORE_B64" | base64 -d > "$key"
+          actual=$(keytool -exportcert -storetype PKCS12 -keystore "$key" -alias pvg -storepass:env PVG_KEYSTORE_PASSWORD | sha256sum | cut -d ' ' -f1)
+          test "$actual" = '547d4abd3b3372e2e331af2d15e630b2b49b4f26190abad6cb37ef51ce04f18b' || { echo '::error::Signing certificate mismatch. Restore the original PVG key.'; exit 1; }
+          echo "Permanent signing certificate SHA-256: $actual"
       - name: Restore exact V4 and candidate Android host
         shell: bash
         run: |
@@ -111,6 +126,16 @@ jobs:
         run: |
           set -Eeuo pipefail
           cd app-src
+          python3 - <<'PY_VERSION'
+          import os, pathlib, re
+          p=pathlib.Path('app/build.gradle')
+          text=p.read_text()
+          code=100000+int(os.environ['GITHUB_RUN_NUMBER'])
+          assert 100000 < code <= 2100000000
+          text,n=re.subn(r'(?m)^(\s*versionCode\s+)[0-9]+(?=\s*$)',lambda m:m.group(1)+str(code),text)
+          if n != 1: raise SystemExit('Expected one numeric versionCode in app/build.gradle')
+          p.write_text(text)
+          PY_VERSION
           chmod +x gradlew
           ./gradlew --no-daemon --stacktrace :app:assembleRelease 2>&1 | tee ../report/gradle.log
           cd ..
@@ -139,21 +164,18 @@ jobs:
         run: |
           set -Eeuo pipefail
           tools="$ANDROID_HOME/build-tools/35.0.0"
-          key="$RUNNER_TEMP/pvg-signing.p12"
+          umask 077
+          test -n "$PVG_KEYSTORE_B64" && test -n "$PVG_KEYSTORE_PASSWORD" || { echo '::error::Permanent signing secrets are required.'; exit 1; }
+          key=$(mktemp "$RUNNER_TEMP/pvg-key.XXXXXX")
           trap 'rm -f "$key"' EXIT
-          if [[ -n "$PVG_KEYSTORE_B64" ]]; then
-            test -n "$PVG_KEYSTORE_PASSWORD"
-            printf '%s' "$PVG_KEYSTORE_B64" | base64 -d > "$key"
-            echo 'Signing with configured private repository secret.'
-          else
-            PVG_KEYSTORE_PASSWORD=$(openssl rand -hex 24)
-            export PVG_KEYSTORE_PASSWORD
-            keytool -genkeypair -keystore "$key" -storetype PKCS12 -alias pvg -keyalg RSA -keysize 3072 -validity 10000 -storepass "$PVG_KEYSTORE_PASSWORD" -dname 'CN=PVG Metal Lab' -noprompt
-            echo 'Ephemeral signing key: later builds cannot update this package without the same key.'
-          fi
+          printf '%s' "$PVG_KEYSTORE_B64" | base64 -d > "$key"
+          actual=$(keytool -exportcert -storetype PKCS12 -keystore "$key" -alias pvg -storepass:env PVG_KEYSTORE_PASSWORD | sha256sum | cut -d ' ' -f1)
+          test "$actual" = '547d4abd3b3372e2e331af2d15e630b2b49b4f26190abad6cb37ef51ce04f18b'
           "$tools/zipalign" -P 16 -f 4 out/ASoftware-PVG-Discovery-V6-unsigned.apk "$RUNNER_TEMP/aligned.apk"
-          "$tools/apksigner" sign --ks "$key" --ks-key-alias pvg --ks-pass env:PVG_KEYSTORE_PASSWORD --key-pass env:PVG_KEYSTORE_PASSWORD --out out/ASoftware-PVG-Discovery-V6.apk "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias pvg --ks-pass env:PVG_KEYSTORE_PASSWORD --key-pass env:PVG_KEYSTORE_PASSWORD --out out/ASoftware-PVG-Discovery-V6.apk "$RUNNER_TEMP/aligned.apk"
           "$tools/apksigner" verify --verbose --print-certs out/ASoftware-PVG-Discovery-V6.apk | tee report/apk-signature.txt
+          signed=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' report/apk-signature.txt | tr 'A-F' 'a-f')
+          test "$signed" = '547d4abd3b3372e2e331af2d15e630b2b49b4f26190abad6cb37ef51ce04f18b' || { echo '::error::APK signing certificate mismatch'; exit 1; }
           "$tools/zipalign" -c -P 16 4 out/ASoftware-PVG-Discovery-V6.apk
           python3 - <<'PY_CHECK'
           import zipfile,hashlib,pathlib
