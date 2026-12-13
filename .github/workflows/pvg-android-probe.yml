@@ -212,7 +212,7 @@ jobs:
           PY
           "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging out/ASoftware-PVG-Discovery-V9-unsigned.apk | tee report/apk-badging.txt
           grep -q "name='org.pvg.asoft.discovery6'" report/apk-badging.txt
-          grep -q "versionName='0.1.7-pvg-discovery9'" report/apk-badging.txt
+          grep -Fq "versionName='0.1.7-pvg-discovery9.2'" report/apk-badging.txt
           (cd out && sha256sum *.apk > SHA256SUMS)
       - name: Align, sign and verify the APK
         shell: bash
